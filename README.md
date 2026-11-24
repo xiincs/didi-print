@@ -4,6 +4,7 @@
 
 - 需求规格：[docs/requirements.md](docs/requirements.md)
 - 界面原型：[docs/原型图-v1.png](docs/原型图-v1.png)
+- 开发交接：[docs/handoff.md](docs/handoff.md)（下轮 UI/功能/本机检查清单）
 - 当前阶段：**骨架已搭建，等待按里程碑实现功能**
 
 ## 关键决策

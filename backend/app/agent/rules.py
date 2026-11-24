@@ -136,7 +136,9 @@ class RuleEngine:
         if _contains_any(compact, ("帮助", "怎么用", "使用说明", "你会什么")) or compact.lower() == "help":
             return RuleMatch(RuleKind.HELP, raw=text)
 
-        if _contains_any(compact, ("取消打印", "别打印", "停止打印", "算了", "不用了", "不要了")):
+        if _contains_any(
+            compact, ("取消", "别打印", "停止打印", "算了", "不用了", "不要了")
+        ):
             return RuleMatch(RuleKind.CANCEL, raw=text)
 
         if state.stage is SessionStage.AWAIT_CONFIRM:

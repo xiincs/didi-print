@@ -48,6 +48,7 @@ def test_confirmation_only_after_proposal() -> None:
     state.propose_confirmation([], state.options)
     assert state.stage is SessionStage.AWAIT_CONFIRM
     assert engine.match("确认", state).kind is RuleKind.CONFIRM
+    assert engine.match("取消", state).kind is RuleKind.CANCEL
     assert engine.match("不打了", state).kind is RuleKind.DENY
 
 

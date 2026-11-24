@@ -21,8 +21,7 @@ release/
 # ---------- 构建产物 ----------
 backend/build/
 backend/dist/
-backend/app/web/static/*
-!backend/app/web/static/.gitkeep
+backend/app/web/static/
 
 # ---------- 第三方二进制 ----------
 vendor/*

@@ -77,7 +77,7 @@ class PrintDefaults(_Section):
 class PrintSection(_Section):
     backend: Literal["mock", "windows"] = "mock"
     printer_name: str = ""
-    mock_dir: Path = Path("./data/mock_printer")
+    mock_dir: Path = Path("mock_printer")
     sumatra_path: PathValue = None
     queue_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     max_pages_without_confirm: int = Field(default=20, ge=1)
@@ -205,11 +205,17 @@ class Settings(BaseModel):
 
     @property
     def mock_printer_path(self) -> Path:
-        return self.resolve_path(self.print.mock_dir)
+        """模拟打印输出；相对路径以 data_dir 为基准。"""
+        mock_dir = self.print.mock_dir
+        return mock_dir if mock_dir.is_absolute() else (self.data_path / mock_dir).resolve()
 
     @property
     def inbox_path(self) -> Path:
-        return self.resolve_path(self.wechat.inbox_dir or Path("./data/inbox"))
+        """手动收件箱；相对路径以 data_dir 为基准。"""
+        inbox = self.wechat.inbox_dir
+        if inbox is None:
+            return self.data_path / "inbox"
+        return inbox if inbox.is_absolute() else (self.data_path / inbox).resolve()
 
 
 def _apply_env_overrides(data: dict[str, Any]) -> None:
