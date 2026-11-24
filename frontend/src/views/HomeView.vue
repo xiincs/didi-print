@@ -179,6 +179,10 @@ async function primaryAction(): Promise<void> {
 
 const collectionImages = ref<FileItem[]>([]);
 const collectionOpen = computed(() => collectionImages.value.length > 0);
+const collectionAccepted = computed(() => {
+  const key = collectionImages.value[0]?.group_key;
+  return Boolean(key && store.acceptedSessions.includes(key));
+});
 
 function openCollection(images: FileItem[]): void {
   collectionImages.value = [...images];
@@ -186,6 +190,31 @@ function openCollection(images: FileItem[]): void {
 
 function closeCollection(): void {
   collectionImages.value = [];
+}
+
+async function toggleCollectionAccept(accepted: boolean): Promise<void> {
+  const key = collectionImages.value[0]?.group_key;
+  if (!key) {
+    return;
+  }
+  const keys = new Set(store.acceptedSessions);
+  if (accepted) {
+    keys.add(key);
+  } else {
+    keys.delete(key);
+  }
+  try {
+    await store.setAcceptedSessions([...keys]);
+    showToast(
+      accepted ? '已把这个群/人加入接收名单' : '已取消接收这个群/人',
+      'success',
+    );
+  } catch (error) {
+    showToast(
+      error instanceof Error ? error.message : '保存接收名单失败，请稍后重试',
+      'error',
+    );
+  }
 }
 
 async function printCollection(ids: string[]): Promise<void> {
@@ -238,6 +267,24 @@ async function printCollection(ids: string[]): Promise<void> {
             <AppIcon :name="item.icon" :size="15" />
             {{ item.label }}
           </button>
+        </div>
+
+        <div v-if="store.acceptedSessions.length" class="source-bar">
+          <template v-if="store.showAllImages">
+            <span>正在显示全部图片，包含未接收的群/人。</span>
+            <button type="button" class="source-action" @click="store.setShowAllImages(false)">
+              只看接收的群/人
+            </button>
+          </template>
+          <template v-else>
+            <span>
+              只显示接收名单里的图片<template v-if="store.hiddenImageCount">，其他会话还有
+              {{ store.hiddenImageCount }} 张</template>。
+            </span>
+            <button type="button" class="source-action" @click="store.setShowAllImages(true)">
+              查看全部图片
+            </button>
+          </template>
         </div>
 
         <div v-if="store.filesLoading && !store.files.length" class="empty-state">
@@ -299,8 +346,10 @@ async function printCollection(ids: string[]): Promise<void> {
       :open="collectionOpen"
       :images="collectionImages"
       :busy="busy"
+      :accepted="collectionAccepted"
       @close="closeCollection"
       @print="printCollection"
+      @toggle-accept="toggleCollectionAccept"
     />
 
     <Transition name="toast">
@@ -505,6 +554,38 @@ async function printCollection(ids: string[]): Promise<void> {
 .tab.active {
   background: #2f7cf6;
   color: #fff;
+}
+
+.source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  padding: 7px 11px;
+  border: 1px solid #dbeafa;
+  border-radius: 8px;
+  background: #f4f9ff;
+  color: #5f7f9f;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.source-action {
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #2f7cf6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.source-action:hover {
+  text-decoration: underline;
 }
 
 .file-grid {

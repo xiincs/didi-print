@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.config import Settings, load_settings
 from app.runtime import AppRuntime
-from app.web.routes import chat, content, files, health, print_jobs, system
+from app.web.routes import chat, content, files, health, print_jobs, system, wechat
 from app.web.security import is_lan_client
 from app.web.ws import router as ws_router
 
@@ -57,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(system.router)
     app.include_router(files.router)
+    app.include_router(wechat.router)
     app.include_router(chat.router)
     app.include_router(content.router)
     app.include_router(print_jobs.router)

@@ -13,6 +13,7 @@ import type {
   PrintOptions,
   PrinterInfo,
   SystemStatus,
+  WechatSessions,
 } from '../types';
 
 export class ApiError extends Error {
@@ -74,9 +75,24 @@ export interface PrintSubmitPayload {
 }
 
 export const api = {
-  async listFiles(limit = 50): Promise<FileItem[]> {
-    const data = await request<{ files: FileItem[] }>(`/api/files?limit=${limit}`);
+  async listFiles(limit = 50, includeAllImages = false): Promise<FileItem[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (includeAllImages) {
+      params.set('include_all_images', 'true');
+    }
+    const data = await request<{ files: FileItem[] }>(`/api/files?${params.toString()}`);
     return data.files;
+  },
+
+  async wechatSessions(): Promise<WechatSessions> {
+    return request<WechatSessions>('/api/wechat/sessions');
+  },
+
+  async setAcceptedSessions(keys: string[]): Promise<WechatSessions> {
+    return request<WechatSessions>('/api/wechat/sessions/accepted', {
+      method: 'PUT',
+      body: JSON.stringify({ keys }),
+    });
   },
 
   async filePages(fileId: string): Promise<FilePages> {

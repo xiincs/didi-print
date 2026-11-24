@@ -8,6 +8,7 @@ import type {
   PrintOptions,
   PrinterInfo,
   SystemStatus,
+  WechatSessions,
 } from '../types';
 
 let socket: WebSocket | null = null;
@@ -33,6 +34,8 @@ export const useAppStore = defineStore('app', {
     messages: [] as ChatMessage[],
     jobs: [] as PrintJob[],
     lastReply: null as AgentReply | null,
+    wechatSessions: null as WechatSessions | null,
+    showAllImages: false,
     loading: false,
     filesLoading: false,
     jobsLoading: false,
@@ -52,6 +55,15 @@ export const useAppStore = defineStore('app', {
     lastAssistantMessage(state): ChatMessage | undefined {
       return [...state.messages].reverse().find((message) => message.role === 'assistant');
     },
+    acceptedSessions(state): string[] {
+      return state.wechatSessions?.accepted ?? [];
+    },
+    hiddenImageCount(state): number {
+      if (!(state.wechatSessions?.accepted.length) || state.showAllImages) {
+        return 0;
+      }
+      return state.wechatSessions?.hidden_count ?? 0;
+    },
   },
 
   actions: {
@@ -62,6 +74,7 @@ export const useAppStore = defineStore('app', {
       this.initialized = true;
       await Promise.allSettled([
         this.loadFiles(),
+        this.loadWechatSessions(),
         this.refreshStatus(),
         this.loadHistory(),
       ]);
@@ -71,7 +84,7 @@ export const useAppStore = defineStore('app', {
     async loadFiles(): Promise<void> {
       this.filesLoading = true;
       try {
-        const files = await api.listFiles();
+        const files = await api.listFiles(50, this.showAllImages);
         this.files = files;
         if (!this.selectedId || !files.some((file) => file.id === this.selectedId)) {
           this.selectedId = files[0]?.id ?? '';
@@ -81,6 +94,24 @@ export const useAppStore = defineStore('app', {
       } finally {
         this.filesLoading = false;
       }
+    },
+
+    async loadWechatSessions(): Promise<void> {
+      try {
+        this.wechatSessions = await api.wechatSessions();
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : String(error);
+      }
+    },
+
+    async setAcceptedSessions(keys: string[]): Promise<void> {
+      this.wechatSessions = await api.setAcceptedSessions(keys);
+      await this.loadFiles();
+    },
+
+    async setShowAllImages(value: boolean): Promise<void> {
+      this.showAllImages = value;
+      await this.loadFiles();
     },
 
     async refreshStatus(): Promise<void> {
@@ -293,6 +324,7 @@ export const useAppStore = defineStore('app', {
           const payload = JSON.parse(event.data as string) as { type?: string };
           if (payload.type === 'file.ingested') {
             void this.loadFiles();
+            void this.loadWechatSessions();
           }
         } catch {
           // 忽略非 JSON 消息

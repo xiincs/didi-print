@@ -7,11 +7,13 @@ const props = defineProps<{
   open: boolean;
   images: FileItem[];
   busy?: boolean;
+  accepted?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
   print: [ids: string[]];
+  'toggle-accept': [accepted: boolean];
 }>();
 
 const MAX_PRINT_IMAGES = 20;
@@ -19,6 +21,7 @@ const MAX_PRINT_IMAGES = 20;
 const selected = ref<string[]>([]);
 const limitHint = ref(false);
 const selectedSet = computed(() => new Set(selected.value));
+const groupKey = computed(() => props.images[0]?.group_key ?? null);
 const allSelected = computed(
   () => props.images.length > 0 && selected.value.length === props.images.length,
 );
@@ -94,6 +97,17 @@ onBeforeUnmount(() => {
             <div>
               <h2>图片集</h2>
               <p>同一批收到的 {{ images.length }} 张图片，可多选后一起打印。</p>
+              <p v-if="groupKey" class="source-line">
+                来自一个微信群或私聊。
+                <button
+                  type="button"
+                  class="accept-button"
+                  :class="{ active: accepted }"
+                  @click="emit('toggle-accept', !accepted)"
+                >
+                  {{ accepted ? '已接收，点此取消' : '接收这个群/人的图片' }}
+                </button>
+              </p>
             </div>
             <button type="button" class="icon-button" aria-label="关闭" @click="emit('close')">
               ×
@@ -183,6 +197,35 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   font-size: 12.5px;
   color: #7089a3;
+}
+
+.source-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.accept-button {
+  border: 1px solid #cfe2fa;
+  border-radius: 999px;
+  padding: 2px 10px;
+  background: #f2f8ff;
+  color: #2f7cf6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.accept-button:hover {
+  border-color: #a9cdf8;
+  background: #e8f2ff;
+}
+
+.accept-button.active {
+  border-color: #b7e6cf;
+  background: #eefbf4;
+  color: #1f8f5f;
 }
 
 .icon-button {

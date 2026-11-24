@@ -15,6 +15,20 @@ export interface FileItem {
   group_key?: string | null;
 }
 
+export interface WechatSession {
+  key: string;
+  image_count: number;
+  latest_at: string | null;
+  latest_file_id: string | null;
+  accepted: boolean;
+}
+
+export interface WechatSessions {
+  accepted: string[];
+  sessions: WechatSession[];
+  hidden_count: number;
+}
+
 export interface PrintOptions {
   paper: string;
   color: 'mono' | 'color';

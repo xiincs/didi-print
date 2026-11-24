@@ -1,14 +1,51 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import { useAppStore } from '../stores/app';
-import { printerStateText } from '../utils/format';
+import { formatTime, printerStateText } from '../utils/format';
 
 const store = useAppStore();
 
-onMounted(() => {
+const selectedKeys = ref<string[]>([]);
+const saving = ref(false);
+const saved = ref(false);
+const saveError = ref('');
+
+const sources = computed(() => store.wechatSessions?.sessions ?? []);
+
+onMounted(async () => {
   void store.refreshStatus();
+  await store.loadWechatSessions();
+  selectedKeys.value = [...store.acceptedSessions];
 });
+
+function selectAllSources(): void {
+  selectedKeys.value = sources.value.map((session) => session.key);
+}
+
+function clearSources(): void {
+  selectedKeys.value = [];
+}
+
+async function saveSources(): Promise<void> {
+  if (saving.value) {
+    return;
+  }
+  saving.value = true;
+  saveError.value = '';
+  try {
+    await store.setAcceptedSessions(selectedKeys.value);
+    selectedKeys.value = [...store.acceptedSessions];
+    saved.value = true;
+    window.setTimeout(() => {
+      saved.value = false;
+    }, 2000);
+  } catch (error) {
+    saveError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    saving.value = false;
+  }
+}
 
 const status = computed(() => store.system);
 const capabilities = computed(() => store.system?.printer_capabilities ?? store.printer?.capabilities);
@@ -135,6 +172,53 @@ const capabilityText = computed(() => {
         </dl>
       </article>
     </section>
+
+    <section class="card sources-card">
+      <div class="card-title">
+        <AppIcon name="image" :size="20" />
+        <h2>接收来源（微信图片）</h2>
+      </div>
+      <p class="sources-help">
+        只显示勾选的群/人发来的图片；一个都不勾就显示全部。微信不提供群名，请按封面识别；学习群可以勾多个。文档不受影响。
+      </p>
+
+      <div v-if="sources.length" class="sources-tools">
+        <button type="button" class="mini-button" @click="selectAllSources">全选</button>
+        <button type="button" class="mini-button" @click="clearSources">清空</button>
+        <span class="sources-count">已选 {{ selectedKeys.length }} 个</span>
+      </div>
+
+      <div v-if="sources.length" class="sources">
+        <label v-for="(session, index) in sources" :key="session.key" class="source">
+          <input v-model="selectedKeys" type="checkbox" :value="session.key" />
+          <span class="source-cover">
+            <img
+              v-if="session.latest_file_id"
+              :src="`/api/files/${session.latest_file_id}/thumbnail`"
+              alt=""
+              loading="lazy"
+            />
+            <AppIcon v-else name="image" :size="22" />
+          </span>
+          <span class="source-text">
+            <strong>会话 {{ index + 1 }}</strong>
+            <small>
+              {{ session.image_count ? `${session.image_count} 张图片` : '暂时没有图片' }}
+              <template v-if="session.latest_at"> · 最近 {{ formatTime(session.latest_at) }}</template>
+            </small>
+          </span>
+        </label>
+      </div>
+      <p v-else class="sources-empty">还没有收到微信图片。收到后，这里会列出可以接收的群/人。</p>
+
+      <footer class="sources-foot">
+        <button type="button" class="save-button" :disabled="saving" @click="saveSources">
+          {{ saving ? '正在保存…' : '保存接收名单' }}
+        </button>
+        <span v-if="saved" class="saved-hint">已保存</span>
+        <span v-if="saveError" class="save-error">{{ saveError }}</span>
+      </footer>
+    </section>
   </div>
 </template>
 
@@ -247,6 +331,147 @@ dd {
 
 .dot.ok {
   background: #2cc077;
+}
+
+.sources-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sources-help {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #7089a3;
+}
+
+.sources-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mini-button {
+  border: 1px solid #dce8f6;
+  border-radius: 7px;
+  padding: 4px 12px;
+  background: #f7fbff;
+  color: #4f7599;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mini-button:hover {
+  border-color: #b9d6fb;
+  color: #2f7cf6;
+}
+
+.sources-count {
+  font-size: 12px;
+  color: #8299b1;
+}
+
+.sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid #e3eefb;
+  border-radius: 10px;
+  background: #fbfdff;
+  cursor: pointer;
+}
+
+.source:hover {
+  border-color: #b9d6fb;
+}
+
+.source input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: #2f7cf6;
+}
+
+.source-cover {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #eef5ff;
+  color: #8aa2ba;
+}
+
+.source-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.source-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.source-text strong {
+  font-size: 13px;
+  color: #24415f;
+}
+
+.source-text small {
+  font-size: 11.5px;
+  color: #8299b1;
+}
+
+.sources-empty {
+  margin: 0;
+  font-size: 13px;
+  color: #93aac1;
+}
+
+.sources-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.save-button {
+  height: 38px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 8px;
+  background: #2f7cf6;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.save-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.saved-hint {
+  font-size: 12.5px;
+  color: #1f8f5f;
+}
+
+.save-error {
+  font-size: 12.5px;
+  color: #c0392b;
 }
 
 @media (max-width: 860px) {

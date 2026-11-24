@@ -48,6 +48,24 @@ class FilePagesOut(BaseModel):
     kind: str
 
 
+class WechatSessionOut(BaseModel):
+    key: str
+    image_count: int
+    latest_at: datetime | None = None
+    latest_file_id: str | None = None
+    accepted: bool = False
+
+
+class WechatSessionsOut(BaseModel):
+    accepted: list[str] = Field(default_factory=list)
+    sessions: list[WechatSessionOut] = Field(default_factory=list)
+    hidden_count: int = 0
+
+
+class AcceptedSessionsIn(BaseModel):
+    keys: list[str] = Field(default_factory=list, max_length=50)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     session_id: str = Field(default="default", max_length=128)

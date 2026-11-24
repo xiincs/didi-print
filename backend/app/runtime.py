@@ -23,13 +23,22 @@ from app.printing.prepare import PrintPipeline
 from app.printing.service import PrintService, create_printer_backend
 from app.storage.db import Database
 from app.storage.models import FileStatus
-from app.storage.repository import ChatRepository, FileRepository, PrintJobRepository
+from app.storage.repository import (
+    ChatRepository,
+    FileRepository,
+    PreferenceRepository,
+    PrintJobRepository,
+    VisibleFileCatalog,
+)
 from app.utils.time import utcnow
 from app.watcher.service import WatchService
 from app.watcher.wechat_detect import WechatDetection, detect
 from app.web.events import EventBus
 
 logger = logging.getLogger(__name__)
+
+_ACCEPTED_SESSIONS_ACTOR = "system"
+_ACCEPTED_SESSIONS_KEY = "wechat_accepted_sessions"
 
 
 class AppRuntime:
@@ -42,6 +51,7 @@ class AppRuntime:
         self.file_repo = FileRepository(self.db)
         self.job_repo = PrintJobRepository(self.db)
         self.chat_repo = ChatRepository(self.db)
+        self.preference_repo = PreferenceRepository(self.db)
 
         self.printer_backend = create_printer_backend(settings)
         self.print_service = PrintService(
@@ -67,7 +77,7 @@ class AppRuntime:
         self.custom_content_agent = CustomContentAgent(settings)
         self.agent_service = AgentService(
             settings,
-            files=self.file_repo,
+            files=VisibleFileCatalog(self.file_repo, self.accepted_image_sessions),
             printer=self.print_service,
             content=self.content_studio,
         )
@@ -101,6 +111,21 @@ class AppRuntime:
         self.watcher.stop()
         self.db.close()
         logger.info("滴滴打印后端已停止")
+
+    # ---------- 微信图片接收名单 ----------
+
+    def accepted_image_sessions(self) -> list[str]:
+        value = self.preference_repo.get(
+            _ACCEPTED_SESSIONS_ACTOR, _ACCEPTED_SESSIONS_KEY
+        )
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, str) and item]
+
+    def set_accepted_image_sessions(self, keys: list[str]) -> None:
+        self.preference_repo.set(
+            _ACCEPTED_SESSIONS_ACTOR, _ACCEPTED_SESSIONS_KEY, keys
+        )
 
     # ---------- 状态 ----------
 

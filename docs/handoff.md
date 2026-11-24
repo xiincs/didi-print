@@ -134,6 +134,7 @@ Remove-Item -Recurse -Force backend\data
 | SQLite schema、文件/打印任务/消息仓储 | 可用 | `backend/app/storage/` |
 | FastAPI 应用、`/healthz`、`/docs`、SPA 静态托管 | 可用 | `backend/app/web/app.py` |
 | 文件列表、缩略图（PDF/图片） | 可用 | `backend/app/web/routes/files.py` |
+| 微信图片接收名单（按会话过滤） | 可用；首页/设置页/Agent 视图一致 | `web/routes/wechat.py`、`storage/repository.py`、`SettingsView.vue` |
 | 聊天 API + 历史 + WebSocket `/ws/events` | 可用 | `web/routes/chat.py`、`web/ws.py` |
 | PydanticAI Agent（DeepSeek `deepseek-flash`）与 7 个工具 | 可构造；未做真实模型调用 | `backend/app/agent/` |
 | 规则兜底 + 确认令牌状态机 | 可用，23 个测试覆盖 | `agent/rules.py`、`agent/state.py`、`agent/service.py` |
@@ -156,7 +157,7 @@ Remove-Item -Recurse -Force backend\data
 
 1. **真实 Windows/SumatraPDF 打印未验收**：主链路已通 Mock；Windows 后端仍需 SumatraPDF 与真实打印机。
 2. **微信监听默认关闭**：开发骨架为安全起见不自动扫描真实微信目录。要测需 `$env:DIDI_PRINT_WATCH="1"`。
-3. **微信 `.dat` 解码**：明确拒绝并引导发原图，未实现解码器（需求 R1，需真机样本验证）。
+3. **微信 `.dat` 解码**：4.x V1/V2 已实现并缓存密钥（提交 486ff6b）；仍缺 3.x 真机样本与 `wxgf`（实况/表情）支持。
 4. **DeepSeek 联网搜索已走独立 Search API**（`POST /v1/tools/search`，2026-11-24 实测成功）；注意 PydanticAI 的 `WebSearch` 能力与 DeepSeek 的 OpenAI Chat 接口不兼容（需要 Responses API），不要再回到那条路径。
 5. **PIN 配对未接入路由**：`web/auth.py` 只是服务骨架；当前仅靠 `lan_only` 限制访问。
 6. **真实 HP 打印机/Windows 队列未验收**：`printing/windows.py` 需要 SumatraPDF，尚未提交真实打印。
@@ -173,7 +174,7 @@ Remove-Item -Recurse -Force backend\data
 cd E:\Projects202611\didi-print\backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：36 passed（当前基线；后续增加测试数量会变化）
+# 期望：54 passed（当前基线；后续增加测试数量会变化）
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -271,6 +272,7 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 文件/设置改变后旧确认令牌失效，再“确认”应提示过期
 - [ ] 对话历史在 `/api/chat/history` 和页面刷新后仍存在
 - [ ] `/api/files/{id}/thumbnail`：PDF/图片 200；Word 409 且提示转换后可见
+- [ ] 设置页「接收来源」勾选一个会话并保存后，`GET /api/files` 只返回该会话图片和文档；首页横幅显示折叠张数；`include_all_images=true` 恢复全部；聊天“打印最新”与页面列表一致
 - [ ] 打印记录页能看到 `mock-print-demo.py` 生成的 submitted/failed 任务
 - [ ] `/api/printers` 的 Mock 状态随 `printer_state.json` 变化
 - [ ] WebSocket `/ws/events` 能收到 hello/ping；文件由 watcher 入库时收到 `file.ingested`

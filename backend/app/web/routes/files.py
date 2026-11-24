@@ -24,8 +24,18 @@ _PREVIEW_LOCK = threading.Lock()
 
 
 @router.get("", response_model=FileListOut)
-def list_files(runtime: RuntimeDep, limit: int = Query(default=50, ge=1, le=200)) -> FileListOut:
-    records = runtime.file_repo.list_recent(limit=limit)
+def list_files(
+    runtime: RuntimeDep,
+    limit: int = Query(default=50, ge=1, le=200),
+    include_all_images: bool = Query(default=False),
+) -> FileListOut:
+    """``include_all_images`` 用于“查看全部图片”；默认尊重接收名单。"""
+    sessions: list[str] | None = None
+    if not include_all_images:
+        accepted = runtime.accepted_image_sessions()
+        if accepted:
+            sessions = accepted
+    records = runtime.file_repo.list_recent(limit=limit, image_sessions=sessions)
     return FileListOut(files=[FileOut.from_record(record) for record in records])
 
 
