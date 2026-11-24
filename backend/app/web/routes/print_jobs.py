@@ -7,16 +7,70 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.printing.base import PrintOptions
 from app.printing.prepare import PrintPrepareError
-from app.storage.models import FileStatus, PrintJobStatus
+from app.storage.models import FileRecord, FileStatus, PrintJobRecord, PrintJobStatus
 from app.web.deps import RuntimeDep
-from app.web.schemas import PrinterOut, PrintJobOut, PrintSubmitRequest
+from app.web.schemas import (
+    PrintDirectRequest,
+    PrinterOut,
+    PrintJobOut,
+    PrintSubmitRequest,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["print"])
 
 _BLOCKED_FILE_STATUSES = {FileStatus.FAILED, FileStatus.IGNORED, FileStatus.DELETED}
+
+
+def _load_records(runtime: RuntimeDep, file_ids: list[str]) -> list[FileRecord]:
+    records: list[FileRecord] = []
+    for file_id in file_ids:
+        record = runtime.file_repo.get(file_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404, detail="有文件找不到了，请刷新文件列表后重试。"
+            )
+        if record.status in _BLOCKED_FILE_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"“{record.display_name}”现在不能打印，请重新放入文件。",
+            )
+        records.append(record)
+    return records
+
+
+async def _prepare_and_submit(
+    runtime: RuntimeDep,
+    records: list[FileRecord],
+    options: PrintOptions,
+    idempotency_key: str | None,
+) -> PrintJobRecord:
+    try:
+        prepared = await asyncio.to_thread(
+            runtime.print_pipeline.prepare, records, options
+        )
+    except PrintPrepareError as exc:
+        logger.warning("打印准备失败: %s", exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("准备打印文件时出现异常")
+        raise HTTPException(
+            status_code=500,
+            detail="准备打印文件时出错了，请重试或换一份文件。",
+        ) from None
+
+    if prepared.warnings:
+        logger.info("打印准备提示: %s", "；".join(prepared.warnings))
+
+    return await runtime.print_service.submit(
+        prepared.pdf_path,
+        [record.id for record in records],
+        options,
+        idempotency_key=idempotency_key,
+    )
 
 
 @router.get("/printers", response_model=PrinterOut)
@@ -58,42 +112,9 @@ async def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJ
     if payload.options != state.options:
         raise HTTPException(status_code=409, detail="打印设置已经变化，请重新确认。")
 
-    records = []
-    for file_id in payload.file_ids:
-        record = runtime.file_repo.get(file_id)
-        if record is None:
-            raise HTTPException(
-                status_code=404, detail="有文件找不到了，请刷新文件列表后重试。"
-            )
-        if record.status in _BLOCKED_FILE_STATUSES:
-            raise HTTPException(
-                status_code=409,
-                detail=f"“{record.display_name}”现在不能打印，请重新放入文件。",
-            )
-        records.append(record)
-
-    try:
-        prepared = await asyncio.to_thread(
-            runtime.print_pipeline.prepare, records, payload.options
-        )
-    except PrintPrepareError as exc:
-        logger.warning("打印准备失败: %s", exc)
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception:
-        logger.exception("准备打印文件时出现异常")
-        raise HTTPException(
-            status_code=500,
-            detail="准备打印文件时出错了，请重试或换一份文件。",
-        ) from None
-
-    if prepared.warnings:
-        logger.info("打印准备提示: %s", "；".join(prepared.warnings))
-
-    job = await runtime.print_service.submit(
-        prepared.pdf_path,
-        payload.file_ids,
-        payload.options,
-        idempotency_key=payload.idempotency_key,
+    records = _load_records(runtime, payload.file_ids)
+    job = await _prepare_and_submit(
+        runtime, records, payload.options, payload.idempotency_key
     )
 
     if job.status is PrintJobStatus.SUBMITTED:
@@ -105,6 +126,24 @@ async def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJ
     }:
         state.mark_error()
 
+    return PrintJobOut.from_record(job)
+
+
+@router.post("/print/jobs/direct", response_model=PrintJobOut)
+async def submit_direct(payload: PrintDirectRequest, runtime: RuntimeDep) -> PrintJobOut:
+    """首页一键打印：不生成确认卡，直接提交选中的文件与当前参数。"""
+    if payload.idempotency_key:
+        existing = runtime.print_service.find_by_idempotency_key(
+            payload.idempotency_key
+        )
+        if existing is not None:
+            logger.info("直接打印幂等命中: %s", existing.id)
+            return PrintJobOut.from_record(existing)
+
+    records = _load_records(runtime, payload.file_ids)
+    job = await _prepare_and_submit(
+        runtime, records, payload.options, payload.idempotency_key
+    )
     return PrintJobOut.from_record(job)
 
 

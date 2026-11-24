@@ -137,9 +137,7 @@ async function printIt(): Promise<void> {
     const job = await api.printRender(renderId.value, printOptions.value);
     if (job.status === 'failed') {
       printError.value = job.error || '打印失败，请检查打印机后重试。';
-    } else if (job.status === 'submitted') {
-      printMessage.value = '已发送到打印机，请到打印机旁取纸。';
-    } else {
+    } else if (job.status !== 'submitted') {
       printMessage.value = `打印任务状态：${job.status}。`;
     }
     await Promise.allSettled([store.refreshStatus(), store.loadJobs()]);

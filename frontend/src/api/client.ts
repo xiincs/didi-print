@@ -124,6 +124,21 @@ export const api = {
     });
   },
 
+  async printDirect(
+    fileIds: string[],
+    options: PrintOptions,
+    idempotencyKey?: string,
+  ): Promise<PrintJob> {
+    return request<PrintJob>('/api/print/jobs/direct', {
+      method: 'POST',
+      body: JSON.stringify({
+        file_ids: fileIds,
+        options,
+        idempotency_key: idempotencyKey ?? null,
+      }),
+    });
+  },
+
   async cancelJob(jobId: string): Promise<PrintJob> {
     return request<PrintJob>(`/api/print/jobs/${jobId}/cancel`, { method: 'POST' });
   },

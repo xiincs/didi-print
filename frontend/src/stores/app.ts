@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   FileItem,
   PrintJob,
+  PrintOptions,
   PrinterInfo,
   SystemStatus,
 } from '../types';
@@ -14,6 +15,13 @@ let reconnectTimer: number | null = null;
 
 function localId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function printResultText(job: PrintJob): string {
+  if (job.status === 'failed') {
+    return job.error || '打印没有成功，请检查打印机后重试。';
+  }
+  return '';
 }
 
 export const useAppStore = defineStore('app', {
@@ -183,21 +191,16 @@ export const useAppStore = defineStore('app', {
           confirmation_token: token,
           idempotency_key: token,
         });
-        const failed = job.status === 'failed';
-        const content = failed
-          ? job.error || '打印没有成功，请检查打印机后重试。'
-          : job.status === 'submitted'
-            ? '已发送到打印机，请到打印机旁取纸。'
-            : `打印任务状态：${job.status}。`;
-        if (failed) {
+        const content = printResultText(job);
+        if (content) {
           this.error = content;
+          this.messages.push({
+            id: localId(),
+            role: 'assistant',
+            content,
+            created_at: new Date().toISOString(),
+          });
         }
-        this.messages.push({
-          id: localId(),
-          role: 'assistant',
-          content,
-          created_at: new Date().toISOString(),
-        });
         this.lastReply = null;
         await Promise.allSettled([this.loadFiles(), this.refreshStatus(), this.loadJobs()]);
       } catch (error) {
@@ -209,6 +212,38 @@ export const useAppStore = defineStore('app', {
           content: text,
           created_at: new Date().toISOString(),
         });
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    async printFiles(
+      fileIds: string[],
+      options: PrintOptions,
+    ): Promise<string | null> {
+      const ids = fileIds.filter(Boolean);
+      if (!ids.length) {
+        this.error = '请先选择一个文件。';
+        return this.error;
+      }
+      this.loading = true;
+      this.error = '';
+      try {
+        const key = `direct-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const job = await api.printDirect(ids, options, key);
+        const content = printResultText(job);
+        if (content) {
+          this.error = content;
+        }
+        await Promise.allSettled([
+          this.loadFiles(),
+          this.refreshStatus(),
+          this.loadJobs(),
+        ]);
+        return content || null;
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : String(error);
+        return this.error;
       } finally {
         this.loading = false;
       }

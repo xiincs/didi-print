@@ -82,6 +82,14 @@ class PrintSubmitRequest(BaseModel):
     idempotency_key: str | None = None
 
 
+class PrintDirectRequest(BaseModel):
+    """首页“开始打印”：不做二次确认，直接提交。"""
+
+    file_ids: list[str] = Field(min_length=1, max_length=20)
+    options: PrintOptions = Field(default_factory=PrintOptions)
+    idempotency_key: str | None = None
+
+
 class ContentSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=200)
 

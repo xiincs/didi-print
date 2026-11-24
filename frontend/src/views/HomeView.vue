@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import FileCard from '../components/FileCard.vue';
 import FilePreview from '../components/FilePreview.vue';
@@ -25,15 +25,6 @@ onMounted(() => {
   void store.initialize();
 });
 
-watch(
-  () => store.lastReply?.options,
-  (replyOptions) => {
-    if (replyOptions) {
-      options.value = { ...replyOptions };
-    }
-  },
-);
-
 const tabs = [
   { key: 'recent', label: '最近使用', icon: 'clock' },
   { key: 'doc', label: '文档', icon: 'file' },
@@ -58,72 +49,36 @@ const filteredFiles = computed<FileItem[]>(() => {
 });
 
 const selected = computed(() => store.selectedFile);
-const showConfirm = computed(
-  () => store.lastReply?.action === 'show_confirm' && store.lastReply.requires_confirmation,
-);
-const ready = computed(() => showConfirm.value || store.pendingFiles.length > 0);
+const ready = computed(() => Boolean(selected.value));
 const busy = computed(() => store.loading);
 
-const replyOptions = computed(() => store.lastReply?.options ?? options.value);
+const toast = ref<{ text: string; tone: 'success' | 'error' } | null>(null);
+let toastTimer: number | null = null;
 
-const optionsDiffer = computed(() => {
-  const reply = store.lastReply?.options;
-  if (!reply) {
-    return false;
+function showToast(text: string, tone: 'success' | 'error'): void {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
   }
-  return (
-    reply.paper !== options.value.paper ||
-    reply.color !== options.value.color ||
-    reply.duplex !== options.value.duplex ||
-    reply.copies !== options.value.copies ||
-    reply.orientation !== options.value.orientation
-  );
-});
-
-const optionsSummary = computed(() => {
-  const value = replyOptions.value;
-  const color = value.color === 'color' ? '彩色' : '黑白';
-  const duplex = value.duplex === 'duplex' ? '双面' : '单面';
-  const orientation = value.orientation === 'landscape' ? '横向' : '纵向';
-  return `${value.paper} · ${orientation} · ${color} · ${duplex} · ${value.copies} 份`;
-});
-
-const confirmFiles = computed(() => {
-  const ids = store.lastReply?.file_ids ?? [];
-  if (!ids.length) {
-    return store.selectedFile ? [store.selectedFile] : [];
-  }
-  return store.files.filter((file) => ids.includes(file.id));
-});
-
-const confirmFilesText = computed(() => {
-  const files = confirmFiles.value;
-  if (!files.length) {
-    return '还没有选择文件';
-  }
-  if (files.length === 1) {
-    return files[0].name;
-  }
-  return `${files[0].name} 等 ${files.length} 个文件`;
-});
-
-function buildPrintMessage(): string {
-  const color = options.value.color === 'color' ? '彩色' : '黑白';
-  const duplex = options.value.duplex === 'duplex' ? '双面' : '单面';
-  const orientation = options.value.orientation === 'landscape' ? '横向' : '纵向';
-  return `打印${options.value.copies}份，${orientation}，${color}，${duplex}，${options.value.paper}`;
+  toast.value = { text, tone };
+  toastTimer = window.setTimeout(() => {
+    toast.value = null;
+    toastTimer = null;
+  }, 3000);
 }
 
+onBeforeUnmount(() => {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+  }
+});
+
 async function primaryAction(): Promise<void> {
-  if (showConfirm.value && !optionsDiffer.value) {
-    await store.confirmPrint();
+  const target = selected.value;
+  if (!target || busy.value) {
     return;
   }
-  if (showConfirm.value && optionsDiffer.value) {
-    await store.sendMessage(buildPrintMessage());
-    return;
-  }
-  await store.sendMessage(buildPrintMessage());
+  const error = await store.printFiles([target.id], { ...options.value });
+  showToast(error ?? '已开始打印', error ? 'error' : 'success');
 }
 </script>
 
@@ -194,33 +149,23 @@ async function primaryAction(): Promise<void> {
           </span>
           <div>
             <h2>{{ ready ? '准备就绪！' : '准备打印' }}</h2>
-            <p>{{ ready ? '确认后将发送打印任务' : '选好文件和参数后，点这里开始打印' }}</p>
+            <p>{{ ready ? '点击后直接发送到打印机' : '选好文件和参数后，点这里开始打印' }}</p>
           </div>
         </div>
 
-        <dl v-if="showConfirm" class="confirm-list">
-          <div>
-            <dt>文件</dt>
-            <dd :title="confirmFilesText">{{ confirmFilesText }}</dd>
-          </div>
-          <div>
-            <dt>设置</dt>
-            <dd>{{ optionsSummary }}</dd>
-          </div>
-        </dl>
-
-        <button type="button" class="print-button" :disabled="busy || (!showConfirm && !store.pendingFiles.length)"
-          @click="primaryAction">
+        <button type="button" class="print-button" :disabled="busy || !selected" @click="primaryAction">
           <LoadingSpinner v-if="busy" :size="18" label="正在提交打印" />
           <AppIcon v-else name="printer" :size="22" />
           {{ busy ? '处理中…' : '开始打印' }}
         </button>
-
-        <button v-if="showConfirm" type="button" class="cancel-button" @click="store.cancelPrint()">
-          取消
-        </button>
       </aside>
     </section>
+
+    <Transition name="toast">
+      <div v-if="toast" class="toast" :class="toast.tone" role="status" aria-live="polite">
+        {{ toast.text }}
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -517,36 +462,40 @@ async function primaryAction(): Promise<void> {
   color: #6f8aa6;
 }
 
-.confirm-list {
-  margin: 0;
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.72);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.confirm-list>div {
-  display: flex;
-  gap: 12px;
-  align-items: baseline;
-}
-
-.confirm-list dt {
-  flex: 0 0 32px;
-  font-size: 12px;
-  color: #8298af;
-}
-
-.confirm-list dd {
-  margin: 0;
-  font-size: 13px;
-  color: #244663;
+.toast {
+  position: fixed;
+  top: 26px;
+  left: 50%;
+  transform: translate(-50%, 0);
+  z-index: 50;
+  max-width: min(72vw, 560px);
+  padding: 11px 24px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 14px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 10px 30px rgba(20, 70, 140, 0.22);
+}
+
+.toast.success {
+  background: #1f9d63;
+}
+
+.toast.error {
+  background: #d64545;
+}
+
+.toast-enter-active,
+.toast-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -8px);
 }
 
 .print-button {
@@ -572,15 +521,6 @@ async function primaryAction(): Promise<void> {
 .print-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.cancel-button {
-  border: none;
-  background: transparent;
-  color: #7089a3;
-  font-size: 13px;
-  cursor: pointer;
-  padding: 2px;
 }
 
 .assistant-line {
