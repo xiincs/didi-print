@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { FileItem } from '../types';
-import { formatTime } from '../utils/format';
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps<{ images: FileItem[] }>();
@@ -9,14 +8,6 @@ const emit = defineEmits<{ open: [] }>();
 
 const count = computed(() => props.images.length);
 const preview = computed(() => [...props.images].slice(-3).reverse());
-const timeText = computed(() => {
-  if (!props.images.length) {
-    return '—';
-  }
-  const first = formatTime(props.images[0].received_at);
-  const last = formatTime(props.images[props.images.length - 1].received_at);
-  return first === last ? first : `${first}–${last}`;
-});
 
 function stackStyle(index: number): Record<string, string> {
   return {
@@ -50,7 +41,6 @@ function hideImage(event: Event): void {
       <span class="count-badge">{{ count }} 张</span>
     </span>
     <span class="name">图片集</span>
-    <span class="meta">{{ count }} 张 · {{ timeText }}</span>
   </button>
 </template>
 
@@ -126,15 +116,6 @@ function hideImage(event: Event): void {
   font-size: 13px;
   font-weight: 600;
   color: #1b3550;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.meta {
-  font-size: 11px;
-  color: #8aa2ba;
-  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
