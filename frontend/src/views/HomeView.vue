@@ -12,7 +12,7 @@ import type { FileItem, PrintOptions } from '../types';
 import mascotArt from '../assets/proto/mascot.png';
 
 const store = useAppStore();
-const tab = ref<'recent' | 'doc' | 'image' | 'other'>('recent');
+const tab = ref<'recent' | 'doc' | 'image'>('recent');
 const search = ref('');
 const options = ref<PrintOptions>({
   paper: 'A4',
@@ -31,7 +31,6 @@ const tabs = [
   { key: 'recent', label: '最近使用', icon: 'clock' },
   { key: 'doc', label: '文档', icon: 'file' },
   { key: 'image', label: '图片', icon: 'image' },
-  { key: 'other', label: '其他', icon: 'folder' },
 ] as const;
 
 const filteredFiles = computed<FileItem[]>(() => {
@@ -41,9 +40,6 @@ const filteredFiles = computed<FileItem[]>(() => {
       return false;
     }
     if (tab.value === 'image' && file.kind !== 'image') {
-      return false;
-    }
-    if (tab.value === 'other' && !['pdf', 'word', 'image'].includes(file.kind)) {
       return false;
     }
     return !keyword || file.name.toLowerCase().includes(keyword);
