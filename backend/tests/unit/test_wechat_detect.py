@@ -52,7 +52,10 @@ def test_content_dirs_prefer_file_subdirectory(tmp_path):
     service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
     detection = WechatDetection(roots=[tmp_path / "xwechat_files"])
 
-    assert service._content_dirs(detection) == [file_dir]
+    file_targets, image_targets = service._content_dirs(detection)
+
+    assert file_targets == [file_dir]
+    assert image_targets == [account / "msg" / "attach"]
 
 
 def test_backfill_limits_by_age_and_count(tmp_path, monkeypatch):
@@ -80,7 +83,7 @@ def test_backfill_limits_by_age_and_count(tmp_path, monkeypatch):
     settings.wechat.scan_limit = 1
 
     service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
-    service._targets = [file_dir]
+    service._file_targets = [file_dir]
     submitted: list[Path] = []
     monkeypatch.setattr(
         service, "submit", lambda path, assume_stable=False: submitted.append(path)

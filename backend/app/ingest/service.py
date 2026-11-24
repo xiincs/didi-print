@@ -59,12 +59,18 @@ class IngestService:
         self.settings = settings
         self.files = files
 
+    def find_by_source(self, source: Path) -> FileRecord | None:
+        """按微信原文件路径查重（图片有 _h/_t 变体，单靠 SHA 不够）。"""
+        return self.files.get_by_source_path(str(source.resolve()))
+
     def ingest(
         self,
         source: Path,
         *,
         origin: str = "inbox",
         discovered_at: datetime | None = None,
+        source_path: Path | None = None,
+        meta: dict[str, object] | None = None,
     ) -> IngestResult:
         source = source.resolve()
         if source.suffix.lower() == ".dat":
@@ -98,7 +104,7 @@ class IngestService:
         now = utcnow()
         record = FileRecord(
             id=file_id,
-            source_path=str(source),
+            source_path=str((source_path or source).resolve()),
             workspace_path=str(target),
             sha256=digest,
             display_name=display_name,
@@ -108,7 +114,11 @@ class IngestService:
             status=FileStatus.DISCOVERED,
             discovered_at=discovered_at or now,
             updated_at=now,
-            meta={"origin": origin, "source_suffix": source.suffix.lower()},
+            meta={
+                "origin": origin,
+                "source_suffix": source.suffix.lower(),
+                **(meta or {}),
+            },
         )
         try:
             self.files.insert(record)

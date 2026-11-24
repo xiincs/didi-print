@@ -94,6 +94,14 @@ class FileRepository:
             ).fetchone()
         return self._row_to_model(row) if row else None
 
+    def get_by_source_path(self, source_path: str) -> FileRecord | None:
+        with self.db.lock:
+            row = self.db.connection.execute(
+                "SELECT * FROM files WHERE source_path = ? ORDER BY discovered_at DESC LIMIT 1",
+                (source_path,),
+            ).fetchone()
+        return self._row_to_model(row) if row else None
+
     def list_recent(
         self,
         limit: int = 50,

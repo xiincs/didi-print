@@ -23,6 +23,7 @@ from watchdog.observers import Observer
 from app.config import Settings
 from app.ingest.service import IngestError, IngestResult, IngestService
 from app.ingest.sniff import ALLOWED_EXTENSIONS
+from app.ingest.wechat_image import WechatImageDecoder
 from app.watcher.stability import wait_until_stable
 from app.watcher.wechat_detect import WechatDetection, detect
 
@@ -34,8 +35,10 @@ _SUPPORTED_SUFFIXES = {
 }
 
 # 微信真正存放“收到的文件”的目录（相对账号目录）。
-# 4.x：msg/file；3.x：FileStorage/File。图片缓存（.dat）暂不解码，不在这里监听。
+# 4.x：msg/file；3.x：FileStorage/File。
 _FILE_SUBDIRS = ("msg/file", "FileStorage/File")
+# 图片缓存目录（4.x）：msg/attach/<会话>/<月份>/Img/*.dat。
+_IMAGE_SUBDIRS = ("msg/attach",)
 
 # 兜底监听整个微信根目录时要绕开的缓存/小程序目录，避免把广告图当作业。
 _EXCLUDED_PARTS = {"applet", "cache", "temp", "thumb", "video", "emoticon"}
@@ -87,7 +90,11 @@ class WatchService:
         self.on_ingested = on_ingested
         self.detection: WechatDetection | None = None
         self._observer: Observer | None = None  # type: ignore[valid-type]
-        self._targets: list[Path] = []
+        self._file_targets: list[Path] = []
+        self._image_targets: list[Path] = []
+        self.image_decoder = WechatImageDecoder(
+            settings.cache_path / "wechat_image_keys.json"
+        )
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="didi-watch")
         self._pending: dict[str, Future[None]] = {}
         self._lock = Lock()
@@ -102,15 +109,19 @@ class WatchService:
 
         detection = detect(self.settings)
         self.detection = detection
-        self._targets = self._content_dirs(detection)
+        self._file_targets, self._image_targets = self._content_dirs(detection)
 
         observer = Observer()
         handler = _Handler(self)
         watched = 0
-        for target in self._targets:
+        for target in self._file_targets:
             observer.schedule(handler, str(target), recursive=True)
             watched += 1
             logger.info("监听微信目录: %s", target)
+        for target in self._image_targets:
+            observer.schedule(handler, str(target), recursive=True)
+            watched += 1
+            logger.info("监听微信图片目录: %s", target)
 
         inbox = self.settings.inbox_path
         inbox.mkdir(parents=True, exist_ok=True)
@@ -122,6 +133,7 @@ class WatchService:
         observer.start()
         self._observer = observer
         self._backfill()
+        self._backfill_images()
         return detection
 
     def stop(self) -> None:
@@ -143,27 +155,46 @@ class WatchService:
                 self._process, path, assume_stable
             )
 
+    def _is_image_dat(self, path: Path) -> bool:
+        if path.parent.name.lower() != "img":
+            return False
+        if path.stem.endswith(("_t", "_h")):
+            return False
+        return any(path.is_relative_to(target) for target in self._image_targets)
+
     def _should_process(self, path: Path) -> bool:
         name = path.name
         lower = name.lower()
         if lower in _SKIP_NAMES or name.startswith("~$"):
             return False
+        suffix = path.suffix.lower()
+        if suffix == ".dat":
+            if not self.settings.wechat.decode_dat_images:
+                return False
+            return self._is_image_dat(path)
+
         base = next(
-            (target for target in self._targets if path.is_relative_to(target)), None
+            (target for target in self._file_targets if path.is_relative_to(target)), None
         )
         if base is not None and _is_excluded(path, base):
             return False
         if any(fnmatch.fnmatch(lower, pattern.lower()) for pattern in self.settings.wechat.ignore_globs):
             return False
-        return path.suffix.lower() in _SUPPORTED_SUFFIXES
+        return suffix in _SUPPORTED_SUFFIXES
+
+    def _await_stable(self, path: Path, assume_stable: bool) -> bool:
+        stable_seconds = self.settings.wechat.stable_seconds
+        if assume_stable:
+            stable_seconds = min(stable_seconds, 1.0)
+        return wait_until_stable(path, stable_seconds=stable_seconds)
 
     def _process(self, path: Path, assume_stable: bool = False) -> None:
         try:
+            if path.suffix.lower() == ".dat":
+                self._process_image(path, assume_stable)
+                return
             # 回填时文件通常已落盘；仍做一次短稳定检测，避免复制半截文件。
-            stable_seconds = self.settings.wechat.stable_seconds
-            if assume_stable:
-                stable_seconds = min(stable_seconds, 1.0)
-            if not wait_until_stable(path, stable_seconds=stable_seconds):
+            if not self._await_stable(path, assume_stable):
                 return
             discovered_at = None
             if assume_stable:
@@ -187,8 +218,46 @@ class WatchService:
             with self._lock:
                 self._pending.pop(str(path), None)
 
-    def _content_dirs(self, detection: WechatDetection) -> list[Path]:
-        """只监听真正存放文件的子目录，避免递归缓存/视频目录产生噪音。
+    def _process_image(self, path: Path, assume_stable: bool) -> None:
+        try:
+            if not self._await_stable(path, assume_stable):
+                return
+            # 同一张图的 _h/_t 变体共用 base 路径；已入库就不再解码。
+            if self.ingest.find_by_source(path) is not None:
+                return
+            decoded = self.image_decoder.decode_base(path)
+            if decoded is None:
+                logger.debug("跳过不可解码的微信图片: %s", path)
+                return
+
+            temp_dir = self.settings.cache_path / "wechat_images"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            temp = temp_dir / decoded.name
+            temp.write_bytes(decoded.data)
+            try:
+                result = self.ingest.ingest(
+                    temp,
+                    origin="wechat_image",
+                    discovered_at=datetime.fromtimestamp(decoded.mtime, tz=UTC),
+                    source_path=path,
+                    meta={"wechat_group": path.stem},
+                )
+                if self.on_ingested is not None:
+                    self.on_ingested(result)
+            finally:
+                temp.unlink(missing_ok=True)
+        except IngestError as exc:
+            logger.warning("微信图片未入库 %s: %s", path, exc)
+        except Exception:
+            logger.exception("微信图片处理失败: %s", path)
+        finally:
+            with self._lock:
+                self._pending.pop(str(path), None)
+
+    def _content_dirs(
+        self, detection: WechatDetection
+    ) -> tuple[list[Path], list[Path]]:
+        """只监听真正存放文件/图片的子目录，避免递归缓存产生噪音。
 
         自动探测到的根目录如果不符合已知结构，就不整棵递归监听（否则会把
         小程序缓存、广告图当作业）；只有用户显式配置的目录才退回整根监听。
@@ -197,9 +266,10 @@ class WatchService:
             os.path.normcase(str(self.settings.resolve_path(path)))
             for path in self.settings.wechat.watch_dirs
         }
-        targets: list[Path] = []
+        file_targets: list[Path] = []
+        image_targets: list[Path] = []
         for root in detection.roots:
-            found_for_root = False
+            found_files = False
             try:
                 accounts = [path for path in root.iterdir() if path.is_dir()]
             except OSError as exc:
@@ -209,15 +279,19 @@ class WatchService:
                 for relative in _FILE_SUBDIRS:
                     candidate = account / relative
                     if candidate.is_dir():
-                        targets.append(candidate)
-                        found_for_root = True
-            if found_for_root:
+                        file_targets.append(candidate)
+                        found_files = True
+                for relative in _IMAGE_SUBDIRS:
+                    candidate = account / relative
+                    if candidate.is_dir():
+                        image_targets.append(candidate)
+            if found_files:
                 continue
             if os.path.normcase(str(root)) in configured:
-                targets.append(root)
+                file_targets.append(root)
             else:
                 logger.warning("未在 %s 找到微信文件子目录，跳过自动监听", root)
-        return _dedupe_paths(targets)
+        return _dedupe_paths(file_targets), _dedupe_paths(image_targets)
 
     def _backfill(self) -> None:
         """启动时把微信目录里最近收到的文件补进列表。
@@ -235,7 +309,7 @@ class WatchService:
 
         candidates: list[tuple[float, Path]] = []
         seen: set[str] = set()
-        for target in self._targets:
+        for target in self._file_targets:
             for dirpath, _dirnames, filenames in os.walk(target):
                 for filename in filenames:
                     if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
@@ -269,6 +343,60 @@ class WatchService:
             )
         else:
             logger.info("启动回填：%s没有发现可入库的微信文件", window)
+
+    def _backfill_images(self) -> None:
+        """回填最近的微信图片；优先使用原图，跳过表情/实况等 wxgf 容器。"""
+        if not self.settings.wechat.scan_existing:
+            return
+        if not self.settings.wechat.decode_dat_images:
+            return
+        limit = self.settings.wechat.scan_limit
+        if limit <= 0:
+            return
+        days = self.settings.wechat.scan_days
+        cutoff = time.time() - days * 86400 if days > 0 else None
+
+        candidates: list[tuple[float, Path]] = []
+        seen: set[str] = set()
+        for target in self._image_targets:
+            for dirpath, _dirnames, filenames in os.walk(target):
+                if Path(dirpath).name.lower() != "img":
+                    continue
+                for filename in filenames:
+                    lower = filename.lower()
+                    if not lower.endswith(".dat"):
+                        continue
+                    if Path(filename).stem.endswith(("_t", "_h")):
+                        continue
+                    path = Path(dirpath) / filename
+                    if not self._is_image_dat(path):
+                        continue
+                    try:
+                        mtime = path.stat().st_mtime
+                    except OSError:
+                        continue
+                    if cutoff is not None and mtime < cutoff:
+                        continue
+                    key = os.path.normcase(str(path))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((mtime, path))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        selected = candidates[:limit]
+        for _, path in selected:
+            self.submit(path, assume_stable=True)
+        window = f"最近 {days} 天内" if days > 0 else "全部历史图片"
+        if candidates:
+            logger.info(
+                "启动回填：%s发现 %d 张微信图片，尝试入库最新 %d 张",
+                window,
+                len(candidates),
+                len(selected),
+            )
+        else:
+            logger.info("启动回填：%s没有发现微信图片", window)
 
 
 def _dedupe_paths(paths: list[Path]) -> list[Path]:
