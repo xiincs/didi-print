@@ -17,6 +17,14 @@ function repoRoot(): string {
   return path.resolve(__dirname, '..', '..');
 }
 
+/** 窗口/任务栏图标：与界面内品牌 logo 同源（build/icon.ico）。 */
+function resolveAppIcon(): string | undefined {
+  const candidate = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.ico')
+    : path.join(repoRoot(), 'build', 'icon.ico');
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
+
 function resolveBackendCommand(): { command: string; args: string[]; cwd: string } | null {
   if (process.env.DIDI_PRINT_SKIP_BACKEND === '1') {
     return null;
@@ -145,6 +153,7 @@ async function createWindow(backendReady: boolean): Promise<void> {
     backgroundColor: '#eaf2fc',
     autoHideMenuBar: true,
     title: '滴滴打印',
+    icon: resolveAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

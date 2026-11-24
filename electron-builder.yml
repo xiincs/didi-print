@@ -12,6 +12,8 @@ files:
 
 # Python 后端由 PyInstaller 以 onedir 方式产出，再作为只读资源随 Electron 一起分发。
 extraResources:
+  - from: build/icon.ico
+    to: icon.ico
   - from: backend/dist/didi-print-backend
     to: backend
   - from: vendor
@@ -22,6 +24,7 @@ asarUnpack:
   - "**/*.node"
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
