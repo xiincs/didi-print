@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
-import CommandBar from '../components/CommandBar.vue';
 import FileCard from '../components/FileCard.vue';
 import FilePreview from '../components/FilePreview.vue';
+import LoadingSpinner from '../components/LoadingSpinner.vue';
 import PrintOptionsPanel from '../components/PrintOptionsPanel.vue';
 import { useAppStore } from '../stores/app';
 import type { FileItem, PrintOptions } from '../types';
+import mascotArt from '../assets/proto/mascot.png';
 
 const store = useAppStore();
 const tab = ref<'recent' | 'doc' | 'image' | 'other'>('recent');
@@ -17,6 +18,7 @@ const options = ref<PrintOptions>({
   duplex: 'simplex',
   copies: 1,
   fit: 'fit',
+  orientation: 'portrait',
 });
 
 onMounted(() => {
@@ -33,10 +35,10 @@ watch(
 );
 
 const tabs = [
-  { key: 'recent', label: '最近使用' },
-  { key: 'doc', label: '文档' },
-  { key: 'image', label: '图片' },
-  { key: 'other', label: '其他' },
+  { key: 'recent', label: '最近使用', icon: 'clock' },
+  { key: 'doc', label: '文档', icon: 'file' },
+  { key: 'image', label: '图片', icon: 'image' },
+  { key: 'other', label: '其他', icon: 'folder' },
 ] as const;
 
 const filteredFiles = computed<FileItem[]>(() => {
@@ -59,6 +61,7 @@ const selected = computed(() => store.selectedFile);
 const showConfirm = computed(
   () => store.lastReply?.action === 'show_confirm' && store.lastReply.requires_confirmation,
 );
+const ready = computed(() => showConfirm.value || store.pendingFiles.length > 0);
 const busy = computed(() => store.loading);
 
 const replyOptions = computed(() => store.lastReply?.options ?? options.value);
@@ -72,7 +75,8 @@ const optionsDiffer = computed(() => {
     reply.paper !== options.value.paper ||
     reply.color !== options.value.color ||
     reply.duplex !== options.value.duplex ||
-    reply.copies !== options.value.copies
+    reply.copies !== options.value.copies ||
+    reply.orientation !== options.value.orientation
   );
 });
 
@@ -80,7 +84,8 @@ const optionsSummary = computed(() => {
   const value = replyOptions.value;
   const color = value.color === 'color' ? '彩色' : '黑白';
   const duplex = value.duplex === 'duplex' ? '双面' : '单面';
-  return `${value.paper} · ${color} · ${duplex} · ${value.copies} 份`;
+  const orientation = value.orientation === 'landscape' ? '横向' : '纵向';
+  return `${value.paper} · ${orientation} · ${color} · ${duplex} · ${value.copies} 份`;
 });
 
 const confirmFiles = computed(() => {
@@ -105,7 +110,8 @@ const confirmFilesText = computed(() => {
 function buildPrintMessage(): string {
   const color = options.value.color === 'color' ? '彩色' : '黑白';
   const duplex = options.value.duplex === 'duplex' ? '双面' : '单面';
-  return `打印${options.value.copies}份，${color}，${duplex}，${options.value.paper}`;
+  const orientation = options.value.orientation === 'landscape' ? '横向' : '纵向';
+  return `打印${options.value.copies}份，${orientation}，${color}，${duplex}，${options.value.paper}`;
 }
 
 async function primaryAction(): Promise<void> {
@@ -125,26 +131,12 @@ async function primaryAction(): Promise<void> {
   <div class="home">
     <section class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">家庭打印助手</p>
         <h1>你好！<br />需要打印什么呢？</h1>
-        <p class="sub">支持文档、图片、表格等多种文件格式；微信收到的新作业会自动出现在这里。</p>
+        <p class="sub">支持文档、图片、表格等多种文件格式</p>
       </div>
 
       <div class="hero-art" aria-hidden="true">
-        <span class="hero-sheet sheet-a"></span>
-        <span class="hero-sheet sheet-b"></span>
-        <span class="hero-printer"><AppIcon name="printer" :size="86" /></span>
-        <span class="hero-spark spark-a"><AppIcon name="spark" :size="18" /></span>
-        <span class="hero-spark spark-b"><AppIcon name="spark" :size="14" /></span>
-      </div>
-
-      <div class="hero-steps">
-        <p class="steps-title">简单三步：</p>
-        <ol>
-          <li><span>1</span>选择文件</li>
-          <li><span>2</span>确认设置</li>
-          <li><span>3</span>开始打印</li>
-        </ol>
+        <img :src="mascotArt" class="hero-mascot" alt="" />
       </div>
     </section>
 
@@ -154,59 +146,55 @@ async function primaryAction(): Promise<void> {
           <div class="title-wrap">
             <span class="step">1</span>
             <h2>选择文件</h2>
+            <LoadingSpinner v-if="store.filesLoading && store.files.length" :size="14" label="正在刷新文件" />
           </div>
           <label class="search">
+            <AppIcon name="search" :size="16" />
             <input v-model="search" type="search" placeholder="搜索文件…" />
           </label>
         </header>
 
         <div class="tabs">
-          <button
-            v-for="item in tabs"
-            :key="item.key"
-            type="button"
-            class="tab"
-            :class="{ active: tab === item.key }"
-            @click="tab = item.key"
-          >
+          <button v-for="item in tabs" :key="item.key" type="button" class="tab" :class="{ active: tab === item.key }"
+            @click="tab = item.key">
+            <AppIcon :name="item.icon" :size="15" />
             {{ item.label }}
           </button>
         </div>
 
-        <div v-if="filteredFiles.length" class="file-grid">
-          <FileCard
-            v-for="file in filteredFiles"
-            :key="file.id"
-            :file="file"
-            :selected="file.id === selected?.id"
-            @select="store.selectFile"
-          />
+        <div v-if="store.filesLoading && !store.files.length" class="empty-state">
+          <LoadingSpinner :size="30" label="正在读取文件" />
+          <p>正在读取文件…</p>
+        </div>
+        <div v-else-if="filteredFiles.length" class="file-grid">
+          <FileCard v-for="file in filteredFiles" :key="file.id" :file="file" :selected="file.id === selected?.id"
+            @select="store.selectFile" />
         </div>
         <div v-else class="empty-state">
           <AppIcon name="file" :size="40" />
           <p>{{ search ? '没有找到匹配的文件' : '还没有收到文件，把作业发到微信或放进打印收件箱吧' }}</p>
         </div>
 
-        <p class="browse-note">
-          <AppIcon name="file" :size="15" />
-          自动监听微信接收目录；也可以手动放入“打印收件箱”。
-        </p>
+        <button type="button" class="browse-note" @click="store.loadFiles()">
+          <AppIcon name="folder" :size="15" />
+          浏览更多文件…
+        </button>
       </div>
 
       <FilePreview :file="selected" />
     </section>
 
     <section class="lower-grid">
-      <div class="panel">
-        <PrintOptionsPanel v-model="options" :capabilities="store.printer?.capabilities" />
-      </div>
+      <PrintOptionsPanel v-model="options" />
 
-      <aside class="action-card" :class="{ ready: showConfirm }">
+      <aside class="action-card" :class="{ ready }">
         <div class="action-head">
-          <span class="action-icon"><AppIcon :name="showConfirm ? 'check' : 'printer'" :size="28" /></span>
+          <span class="action-icon">
+            <AppIcon :name="ready ? 'check' : 'printer'" :size="28" />
+          </span>
           <div>
-            <h2>{{ showConfirm ? '准备就绪！' : '准备打印' }}</h2>
-            <p>{{ showConfirm ? '确认后将发送打印任务' : '选好文件后，点这里或直接说“打印”' }}</p>
+            <h2>{{ ready ? '准备就绪！' : '准备打印' }}</h2>
+            <p>{{ ready ? '确认后将发送打印任务' : '选好文件和参数后，点这里开始打印' }}</p>
           </div>
         </div>
 
@@ -221,30 +209,18 @@ async function primaryAction(): Promise<void> {
           </div>
         </dl>
 
-        <button
-          type="button"
-          class="print-button"
-          :disabled="busy || (!showConfirm && !store.pendingFiles.length)"
-          @click="primaryAction"
-        >
-          <AppIcon name="printer" :size="22" />
-          {{ showConfirm ? '确认打印' : '开始打印' }}
+        <button type="button" class="print-button" :disabled="busy || (!showConfirm && !store.pendingFiles.length)"
+          @click="primaryAction">
+          <LoadingSpinner v-if="busy" :size="18" label="正在提交打印" />
+          <AppIcon v-else name="printer" :size="22" />
+          {{ busy ? '处理中…' : '开始打印' }}
         </button>
 
         <button v-if="showConfirm" type="button" class="cancel-button" @click="store.cancelPrint()">
           取消
         </button>
-
-        <p v-if="store.lastReply && !showConfirm" class="assistant-line">
-          {{ store.lastReply.message }}
-        </p>
-        <p v-else-if="!showConfirm" class="action-tip">
-          默认 A4、黑白、单面、1 份；想改份数或纸张，直接在下方输入。
-        </p>
       </aside>
     </section>
-
-    <CommandBar />
   </div>
 </template>
 
@@ -252,25 +228,27 @@ async function primaryAction(): Promise<void> {
 .home {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
   max-width: 1380px;
   margin: 0 auto;
-  padding: 24px 28px 28px;
+  padding: 16px 24px;
+  overflow: hidden;
 }
 
 .hero {
   position: relative;
+  flex: 0 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) 260px minmax(210px, 0.6fr);
+  grid-template-columns: minmax(0, 1.1fr) clamp(160px, 20vw, 320px);
   align-items: center;
-  gap: 12px;
-  min-height: 218px;
-  padding: 30px 34px;
-  border-radius: 28px;
+  gap: clamp(4px, 1.1vh, 12px);
+  min-height: clamp(140px, 30vh, 340px);
+  padding: clamp(10px, 2vh, 22px) clamp(16px, 2vw, 30px);
+  border-radius: 14px;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 76% 30%, rgba(255, 255, 255, 0.55), transparent 55%),
-    linear-gradient(120deg, #e6f1ff 0%, #d9eaff 55%, #eaf4ff 100%);
+  background: #e6f1ff;
 }
 
 .hero::after {
@@ -289,151 +267,70 @@ async function primaryAction(): Promise<void> {
   z-index: 2;
 }
 
-.eyebrow {
-  margin: 0 0 10px;
-  font-size: 12px;
-  letter-spacing: 0.24em;
-  color: #4a80c0;
-  font-weight: 600;
-}
-
 .hero h1 {
   margin: 0;
-  font-size: clamp(30px, 3.4vw, 46px);
-  line-height: 1.16;
+  font-size: clamp(22px, calc(3vh + 10px), 42px);
+  line-height: 1.2;
   color: #143253;
   letter-spacing: 0.02em;
 }
 
 .sub {
-  margin: 14px 0 0;
+  margin: clamp(4px, 1vh, 9px) 0 0;
   max-width: 520px;
   color: #5f7c9b;
-  font-size: 14px;
-  line-height: 1.7;
+  font-size: clamp(11.5px, 2vh, 15px);
+  line-height: 1.6;
 }
 
 .hero-art {
   position: relative;
-  height: 170px;
+  align-self: center;
+  height: clamp(80px, 22vh, 260px);
   display: grid;
   place-items: center;
   z-index: 1;
 }
 
-.hero-printer {
-  width: 140px;
-  height: 140px;
-  border-radius: 38px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(150deg, #6dafff, #2f7cf6 70%);
-  box-shadow: 0 24px 44px rgba(39, 107, 214, 0.3);
-  transform: rotate(-3deg);
+.hero-mascot {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  -webkit-mask-image: radial-gradient(ellipse at 50% 52%, #000 62%, transparent 84%);
+  mask-image: radial-gradient(ellipse at 50% 52%, #000 62%, transparent 84%);
 }
 
-.hero-sheet {
-  position: absolute;
-  width: 72px;
-  height: 54px;
-  border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 10px 22px rgba(33, 84, 158, 0.16);
-}
-
-.sheet-a {
-  top: 6px;
-  right: 22px;
-  transform: rotate(9deg);
-}
-
-.sheet-b {
-  bottom: 8px;
-  left: 12px;
-  transform: rotate(-12deg);
-}
-
-.hero-spark {
-  position: absolute;
-  color: #ffb020;
-}
-
-.spark-a {
-  top: 16px;
-  left: 24px;
-}
-
-.spark-b {
-  bottom: 28px;
-  right: 4px;
-}
-
-.hero-steps {
-  position: relative;
-  z-index: 2;
-  background: rgba(255, 255, 255, 0.78);
-  border-radius: 18px;
-  padding: 18px 20px;
-  box-shadow: 0 14px 30px rgba(38, 95, 175, 0.1);
-}
-
-.steps-title {
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 700;
-  color: #2a4e75;
-}
-
-.hero-steps ol {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  font-size: 13px;
-  color: #3f5f80;
-}
-
-.hero-steps li {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.hero-steps li span {
-  width: 21px;
-  height: 21px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 700;
-  color: #fff;
-  background: #2f7cf6;
-}
-
-.upper-grid,
-.lower-grid {
+.upper-grid {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1.72fr) minmax(300px, 0.78fr);
-  gap: 20px;
+  gap: 16px;
   align-items: stretch;
+}
+
+.lower-grid {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.72fr) minmax(300px, 0.78fr);
+  gap: 16px;
+  align-items: start;
 }
 
 .panel {
   background: rgba(255, 255, 255, 0.9);
   border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 22px;
+  border-radius: 12px;
   padding: 22px;
-  box-shadow: 0 12px 30px rgba(32, 90, 170, 0.08);
 }
 
 .file-panel {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  padding: 14px 16px;
 }
 
 .panel-head {
@@ -441,7 +338,7 @@ async function primaryAction(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
 }
 
 .title-wrap {
@@ -451,15 +348,15 @@ async function primaryAction(): Promise<void> {
 }
 
 .step {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #eaf3ff;
-  color: #2f7cf6;
+  background: #2f7cf6;
+  color: #fff;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .panel-head h2 {
@@ -468,34 +365,51 @@ async function primaryAction(): Promise<void> {
   color: #17324d;
 }
 
-.search input {
-  width: 210px;
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 238px;
   height: 38px;
   border: 1.5px solid #e2edf9;
-  border-radius: 11px;
+  border-radius: 8px;
   background: #fbfdff;
-  padding: 0 13px;
-  font-size: 13px;
-  outline: none;
+  padding: 0 12px;
+  color: #8aa2ba;
 }
 
-.search input:focus {
+.search:focus-within {
   border-color: #9fc8fb;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 13px;
+  color: #1d3853;
+  outline: none;
 }
 
 .tabs {
   display: flex;
-  gap: 6px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 8px;
   overflow-x: auto;
 }
 
 .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
-  background: transparent;
+  background: #f5f9ff;
   color: #6f89a3;
-  border-radius: 10px;
-  padding: 8px 13px;
+  border-radius: 7px;
+  padding: 8px 18px;
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
@@ -504,13 +418,18 @@ async function primaryAction(): Promise<void> {
 .tab.active {
   background: #2f7cf6;
   color: #fff;
-  box-shadow: 0 8px 18px rgba(47, 124, 246, 0.22);
 }
 
 .file-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(150px, 1fr);
+  align-content: stretch;
   gap: 12px;
+  padding-right: 4px;
 }
 
 .empty-state {
@@ -521,7 +440,7 @@ async function primaryAction(): Promise<void> {
   align-content: center;
   gap: 10px;
   border: 1.5px dashed #dbe9f8;
-  border-radius: 16px;
+  border-radius: 10px;
   color: #93aac1;
   text-align: center;
   padding: 18px;
@@ -537,24 +456,32 @@ async function primaryAction(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 14px 0 0;
-  color: #8aa2ba;
+  margin: 7px 0 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #7f97b0;
   font-size: 12px;
+  cursor: pointer;
+}
+
+.browse-note:hover {
+  color: #2f7cf6;
 }
 
 .action-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 22px;
-  border-radius: 22px;
-  background: linear-gradient(155deg, #eef5ff, #dcecff);
+  justify-content: center;
+  gap: 8px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: #eef5ff;
   border: 1px solid rgba(80, 145, 225, 0.16);
-  box-shadow: 0 12px 30px rgba(32, 90, 170, 0.08);
 }
 
 .action-card.ready {
-  background: linear-gradient(155deg, #eafaf1, #d9f5e6);
+  background: #e8f8ef;
   border-color: rgba(46, 180, 110, 0.22);
 }
 
@@ -565,19 +492,17 @@ async function primaryAction(): Promise<void> {
 }
 
 .action-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(145deg, #5ea4ff, #2374ef);
-  box-shadow: 0 10px 20px rgba(35, 116, 239, 0.24);
+  background: #3b86f7;
 }
 
 .action-card.ready .action-icon {
-  background: linear-gradient(145deg, #4bcf8b, #1fa864);
-  box-shadow: 0 10px 20px rgba(31, 168, 100, 0.24);
+  background: #22a866;
 }
 
 .action-head h2 {
@@ -595,14 +520,14 @@ async function primaryAction(): Promise<void> {
 .confirm-list {
   margin: 0;
   padding: 12px 14px;
-  border-radius: 14px;
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.72);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.confirm-list > div {
+.confirm-list>div {
   display: flex;
   gap: 12px;
   align-items: baseline;
@@ -625,9 +550,9 @@ async function primaryAction(): Promise<void> {
 }
 
 .print-button {
-  height: 58px;
+  height: 50px;
   border: none;
-  border-radius: 16px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -637,19 +562,16 @@ async function primaryAction(): Promise<void> {
   font-weight: 700;
   letter-spacing: 0.04em;
   cursor: pointer;
-  background: linear-gradient(135deg, #3182f6, #1f6fed);
-  box-shadow: 0 14px 26px rgba(31, 111, 237, 0.28);
+  background: #2f7cf6;
 }
 
 .action-card.ready .print-button {
-  background: linear-gradient(135deg, #34c37b, #15a05c);
-  box-shadow: 0 14px 26px rgba(21, 160, 92, 0.24);
+  background: #22b573;
 }
 
 .print-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .cancel-button {
@@ -661,8 +583,7 @@ async function primaryAction(): Promise<void> {
   padding: 2px;
 }
 
-.assistant-line,
-.action-tip {
+.assistant-line {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.7;
@@ -672,13 +593,102 @@ async function primaryAction(): Promise<void> {
   overflow: auto;
 }
 
+@media (max-height: 820px) {
+  .file-grid {
+    grid-auto-rows: minmax(110px, 1fr);
+  }
+
+  .home :deep(.file-card) {
+    gap: 1px;
+    padding: 6px;
+  }
+
+  .home :deep(.thumb) {
+    min-height: 40px;
+  }
+
+  .home :deep(.kind-icon) {
+    width: 38px;
+    height: 46px;
+  }
+
+  .home :deep(.name) {
+    margin-top: 2px;
+    font-size: 12px;
+  }
+
+  .home :deep(.meta) {
+    font-size: 10px;
+  }
+
+  .home :deep(.file-card .meta:last-child) {
+    display: none;
+  }
+
+  .panel-head {
+    margin-bottom: 6px;
+  }
+
+  .tabs {
+    margin-bottom: 6px;
+  }
+
+  .browse-note {
+    margin-top: 4px;
+  }
+
+  .home :deep(.field select),
+  .home :deep(.stepper),
+  .home :deep(.segmented) {
+    height: 34px;
+  }
+
+  .action-card {
+    gap: 6px;
+    padding: 10px 14px;
+  }
+
+  .action-icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  .print-button {
+    height: 44px;
+  }
+}
+
+@media (max-height: 780px),
+(min-aspect-ratio: 19/10) {
+  .hero {
+    min-height: 140px;
+    padding: 10px 22px;
+  }
+
+  .hero h1 {
+    font-size: 24px;
+  }
+
+  .hero-art {
+    align-self: center;
+    height: 100px;
+  }
+
+  .sub {
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 780px) {
+  .home {
+    gap: 10px;
+    padding: 12px 20px;
+  }
+}
+
 @media (max-width: 1200px) {
   .hero {
     grid-template-columns: minmax(0, 1fr) 220px;
-  }
-
-  .hero-steps {
-    display: none;
   }
 
   .file-grid {
@@ -687,22 +697,31 @@ async function primaryAction(): Promise<void> {
 }
 
 @media (max-width: 980px) {
+  .home {
+    height: auto;
+    min-height: 0;
+    padding: 16px;
+    overflow: visible;
+  }
+
   .upper-grid,
   .lower-grid {
     grid-template-columns: 1fr;
+    flex: 0 0 auto;
   }
 
-  .home {
-    padding: 16px;
+  .file-grid {
+    grid-auto-rows: auto;
   }
 
   .hero {
     grid-template-columns: 1fr;
-    padding: 24px;
+    padding: clamp(14px, 2vh, 24px);
   }
 
   .hero-art {
-    display: none;
+    height: clamp(100px, 16vh, 160px);
+    align-self: center;
   }
 
   .file-grid {
@@ -714,7 +733,7 @@ async function primaryAction(): Promise<void> {
     align-items: stretch;
   }
 
-  .search input {
+  .search {
     width: 100%;
   }
 }
@@ -722,10 +741,23 @@ async function primaryAction(): Promise<void> {
 @media (max-width: 560px) {
   .file-grid {
     grid-template-columns: 1fr;
+    overflow: visible;
   }
 
   .hero h1 {
     font-size: 30px;
+  }
+}
+
+/* 极矮屏兜底：允许内容区滚动，避免模块互相重叠。 */
+@media (max-height: 560px) {
+  .home {
+    overflow-y: auto;
+  }
+
+  .upper-grid {
+    flex: 0 0 auto;
+    min-height: 260px;
   }
 }
 </style>

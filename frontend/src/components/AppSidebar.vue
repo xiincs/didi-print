@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
+import brandIcon from '../assets/proto/brand.png';
+import footerArt from '../assets/proto/footer.png';
 
 const items = [
   { to: '/', label: '首页', icon: 'home' },
+  { to: '/content', label: '定制打印', icon: 'spark' },
   { to: '/records', label: '打印记录', icon: 'records' },
   { to: '/help', label: '帮助中心', icon: 'help' },
   { to: '/settings', label: '设置', icon: 'settings' },
@@ -13,9 +16,7 @@ const items = [
 <template>
   <aside class="sidebar">
     <RouterLink to="/" class="brand">
-      <span class="brand-mark">
-        <AppIcon name="printer" :size="30" />
-      </span>
+      <img :src="brandIcon" class="brand-icon" alt="" />
       <span class="brand-text">
         <strong>滴滴打印</strong>
         <small>家庭打印助手</small>
@@ -31,16 +32,13 @@ const items = [
         active-class="active"
         :exact-active-class="item.to === '/' ? 'active' : ''"
       >
-        <AppIcon :name="item.icon" />
+        <AppIcon :name="item.icon" :size="20" />
         <span>{{ item.label }}</span>
       </RouterLink>
     </nav>
 
     <div class="sidebar-footer">
-      <div class="mini-illustration">
-        <span class="paper"></span>
-        <AppIcon name="printer" :size="46" />
-      </div>
+      <img :src="footerArt" class="footer-art" alt="" />
       <p>让打印更简单！<br /><small>— 滴滴打印</small></p>
     </div>
   </aside>
@@ -51,42 +49,43 @@ const items = [
   width: 228px;
   flex: 0 0 228px;
   min-height: 100vh;
-  padding: 30px 20px 24px;
+  padding: clamp(14px, 3vh, 24px) 18px clamp(12px, 2.4vh, 18px);
   display: flex;
   flex-direction: column;
-  gap: 30px;
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(20px);
-  border-right: 1px solid rgba(80, 140, 220, 0.12);
+  gap: clamp(10px, 3vh, 24px);
+  background: #f4f8ff;
+  border-right: 1px solid rgba(80, 140, 220, 0.1);
+  overflow-y: auto;
 }
 
 .brand {
+  position: relative;
+  left: -6px;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 2px;
   color: inherit;
   text-decoration: none;
+  text-align: center;
 }
 
-.brand-mark {
-  width: 58px;
-  height: 58px;
-  border-radius: 18px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(145deg, #5ea4ff, #2374ef);
-  box-shadow: 0 10px 22px rgba(35, 116, 239, 0.28);
+.brand-icon {
+  width: clamp(56px, 10.5vh, 78px);
+  height: clamp(56px, 10.5vh, 78px);
+  object-fit: contain;
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  text-align: center;
   line-height: 1.2;
 }
 
 .brand-text strong {
-  font-size: 21px;
+  font-size: 22px;
   letter-spacing: 0.04em;
   color: #16324f;
 }
@@ -100,20 +99,20 @@ const items = [
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: clamp(4px, 1.2vh, 8px);
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: 13px;
-  padding: 13px 16px;
-  border-radius: 14px;
+  padding: clamp(8px, 1.6vh, 12px) 16px;
+  border-radius: 8px;
   color: #59718c;
   text-decoration: none;
   font-size: 15px;
   font-weight: 500;
-  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  transition: background 0.18s ease, color 0.18s ease;
 }
 
 .nav-item:hover {
@@ -122,40 +121,36 @@ const items = [
 }
 
 .nav-item.active {
-  background: linear-gradient(135deg, #3182f6, #1f6fed);
+  background: #2f7cf6;
   color: #fff;
-  box-shadow: 0 10px 20px rgba(31, 111, 237, 0.24);
 }
 
 .sidebar-footer {
   margin-top: auto;
-  padding: 16px 12px 4px;
+  padding: 0 4px;
   color: #6f89a5;
   text-align: center;
   font-size: 13px;
 }
 
-.mini-illustration {
-  position: relative;
-  height: 72px;
-  display: grid;
-  place-items: center;
-  color: #2f7cf6;
-}
-
-.mini-illustration .paper {
-  position: absolute;
-  top: 2px;
-  width: 36px;
-  height: 26px;
-  border-radius: 5px;
-  background: #fff;
-  border: 1px solid rgba(47, 124, 246, 0.22);
+.footer-art {
+  width: clamp(104px, 20vh, 152px);
+  height: auto;
+  object-fit: contain;
 }
 
 .sidebar-footer p {
-  margin: 12px 0 0;
-  line-height: 1.7;
+  margin: 4px 0 0;
+  line-height: 1.6;
+  font-family: 'KaiTi', 'STKaiti', 'Noto Serif SC', serif;
+  font-size: 15px;
+  color: #5f7fa2;
+  transform: rotate(-4deg);
+}
+
+.sidebar-footer small {
+  font-size: 12px;
+  color: #7c93ac;
 }
 
 @media (max-width: 900px) {
@@ -165,7 +160,7 @@ const items = [
     flex: 0 0 auto;
     min-width: 0;
     min-height: 0;
-    padding: 12px 14px;
+    padding: 10px 14px;
     flex-direction: row;
     align-items: center;
     gap: 10px;
@@ -178,19 +173,18 @@ const items = [
   }
 
   .brand {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
     flex: 0 0 auto;
     min-width: 0;
+    padding-left: 0;
+    left: 0;
   }
 
-  .brand-mark {
+  .brand-icon {
     width: 40px;
     height: 40px;
-    border-radius: 13px;
-  }
-
-  .brand-mark :deep(svg) {
-    width: 22px;
-    height: 22px;
   }
 
   .brand-text strong {
@@ -217,7 +211,7 @@ const items = [
   }
 
   .nav-item {
-    padding: 9px 9px;
+    padding: 9px;
     font-size: 12.5px;
     gap: 7px;
     white-space: nowrap;

@@ -1,3 +1,8 @@
+export interface FilePages {
+  page_count: number;
+  kind: string;
+}
+
 export interface FileItem {
   id: string;
   name: string;
@@ -15,6 +20,7 @@ export interface PrintOptions {
   duplex: 'simplex' | 'duplex';
   copies: number;
   fit: 'fit' | 'actual';
+  orientation: 'portrait' | 'landscape';
   page_range?: string | null;
 }
 
@@ -111,6 +117,84 @@ export interface SystemStatus {
   pending_files: number;
   watcher_running: boolean;
   lan_only: boolean;
+}
+
+export type DocumentBlockType =
+  | 'heading'
+  | 'paragraph'
+  | 'list'
+  | 'table'
+  | 'pinyin'
+  | 'grid'
+  | 'divider'
+  | 'page_break';
+
+export interface DocumentBlock {
+  type: DocumentBlockType;
+  text?: string;
+  level?: number;
+  items?: string[];
+  ordered?: boolean;
+  headers?: string[];
+  rows?: string[][];
+  lines?: string[];
+  pinyin_position?: 'above' | 'below';
+  grid_rows?: number;
+  grid_cols?: number;
+  grid_style?: 'tian' | 'blank';
+}
+
+export interface CustomDocument {
+  title: string;
+  subtitle: string;
+  blocks: DocumentBlock[];
+  font_size_pt: number;
+  paper: 'A4' | 'A5';
+  orientation: 'portrait' | 'landscape';
+  source_url: string;
+  source_name: string;
+  notes: string;
+}
+
+export interface CustomChatResult {
+  reply: string;
+  document: CustomDocument;
+  render_id: string;
+  preview_url: string;
+  warnings: string[];
+}
+
+export interface PoemHit {
+  title: string;
+  author: string;
+  dynasty: string;
+  lines: string[];
+  source_url: string;
+  source_name: string;
+  variant_note: string | null;
+}
+
+export interface PoemSearchResult {
+  query: string;
+  hits: PoemHit[];
+  notes: string;
+}
+
+export interface PoemOptions {
+  pinyin_position: 'above' | 'below';
+  font_size_pt: number;
+  pinyin_size_pt: number;
+  show_source: boolean;
+  copies: number;
+}
+
+export interface ContentRender {
+  render_id: string;
+  title: string;
+  preview_url: string;
+  source_url: string;
+  source_name: string;
+  warnings: string[];
 }
 
 export interface PrintJob {

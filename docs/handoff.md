@@ -142,6 +142,10 @@ Remove-Item -Recurse -Force backend\data
 | 图片质量评估、温和增强、A4 PDF | 可用 | `backend/app/imagepipe/` |
 | 古诗拼音校正、注音 HTML、Edge → PDF | 已实测渲染成功 | `backend/app/content/`、`renderer/` |
 | Mock 打印后端、任务落库、取消 | 可用（通过脚本验证） | `backend/app/printing/` |
+| **打印主链路**：多文件 → 单一 PDF → Mock 提交 | 可用；PDF 合并/图片合成/Word 转换/页码/横竖向 | `printing/prepare.py`、`web/routes/print_jobs.py` |
+| **定制打印 Agent**：自然语言 → 通用文档 → 预览/打印 | 可用；文本/拼音/列表/表格/田字格/分页，多轮修改 | `content/custom.py`、`content/templates/document.html`、`web/routes/content.py` |
+| DeepSeek Search API 联网检索 | 已实测（`/v1/tools/search`）；古诗检索可用 | `content/search.py` |
+| 首页按原型重排、定制打印第二页 | 已完成；切图素材在 `frontend/src/assets/proto/` | `HomeView.vue`、`ContentView.vue`、`AppSidebar.vue` |
 | 文档转换后端（Word COM/LibreOffice/Remote/Mock） | 代码骨架；未系统验收 | `backend/app/docpipe/` |
 | Vue 大屏/手机响应式页面 | 可构建，桌面/窄屏已截图检查 | `frontend/src/` |
 | Electron 主进程/preload、单实例、托管后端 | 编译通过；GUI 运行未正式验收 | `electron/main.ts` |
@@ -150,10 +154,10 @@ Remove-Item -Recurse -Force backend\data
 
 ### 2.2 明确未完成（不要误判为 bug）
 
-1. **打印主链路未接通**：`POST /api/print/jobs` 只校验确认令牌，然后返回 **501**。尚未把“多个 PDF/图片/Word → 一个可打印 PDF → PrintService”串联。
+1. **真实 Windows/SumatraPDF 打印未验收**：主链路已通 Mock；Windows 后端仍需 SumatraPDF 与真实打印机。
 2. **微信监听默认关闭**：开发骨架为安全起见不自动扫描真实微信目录。要测需 `$env:DIDI_PRINT_WATCH="1"`。
 3. **微信 `.dat` 解码**：明确拒绝并引导发原图，未实现解码器（需求 R1，需真机样本验证）。
-4. **DeepSeek 原生联网搜索未实测**：`content/search.py` 已接入 PydanticAI `WebSearch` 能力，但未发起真实 API 请求；DeepSeek 是否支持、返回结构、费用都待验证。
+4. **DeepSeek 联网搜索已走独立 Search API**（`POST /v1/tools/search`，2026-11-24 实测成功）；注意 PydanticAI 的 `WebSearch` 能力与 DeepSeek 的 OpenAI Chat 接口不兼容（需要 Responses API），不要再回到那条路径。
 5. **PIN 配对未接入路由**：`web/auth.py` 只是服务骨架；当前仅靠 `lan_only` 限制访问。
 6. **真实 HP 打印机/Windows 队列未验收**：`printing/windows.py` 需要 SumatraPDF，尚未提交真实打印。
 7. **Electron 安装包未构建**：PyInstaller 后端和 NSIS 安装包都没有实际跑过。
@@ -169,7 +173,7 @@ Remove-Item -Recurse -Force backend\data
 cd E:\Projects202611\didi-print\backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：23 passed（当前基线；后续增加测试数量会变化）
+# 期望：36 passed（当前基线；后续增加测试数量会变化）
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -203,8 +207,10 @@ Invoke-RestMethod http://127.0.0.1:8080/api/printers
 - [ ] 预览区：选中 PDF/图片后显示；Word 显示“转换后可见”；空状态文案
 - [ ] 打印参数：份数步进、纸张/颜色/单双面/缩放；Mock 下“不支持彩色/双面”提示
 - [ ] 动作卡：无文件时按钮禁用；有文件时“开始打印”；确认态变绿并显示文件/设置
-- [ ] 指令栏：快捷词、输入框、发送按钮、错误提示；在 900 高度下是否需要滚动（已知问题）
-- [ ] 底部状态栏：模拟打印机在线、微信未检测到、待打印数量、WebSocket 已连接、时间
+- [ ] 页面桌面端整体不上下滚动；文件网格、预览区、右侧栏在模块内部滚动
+- [ ] 首页已移除聊天输入栏；个性化内容走左侧“定制打印”第二页
+- [ ] 定制打印页：纯 Agent 对话生成文档，支持多轮修改、预览、打印；无模板选择
+- [ ] 底部提示/状态栏：提示文案、模拟打印机在线、微信、待打印数量、时间、WebSocket 已连接
 - [ ] 打印记录页：跑一次 `mock-print-demo.py` 后出现 submitted；offline 后出现 failed + 中文原因
 - [ ] 帮助中心/设置页：信息卡、能力显示、窄屏换行
 - [ ] 字体：中文无方框，数字/拼音正常；黑白打印可读
@@ -254,11 +260,14 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 | `打印数学作业` | 唯一匹配则确认；多个匹配则列出候选并要求编号 |
 | `状态` | `action=show_status`，Mock 打印机在线/队列信息 |
 | `预览` | `action=show_preview` |
-| `打印《静夜思》注音版` | 无密钥时返回 content_search 提示；有密钥时才走 LLM |
+| `打印《静夜思》注音版` | `action=content_search`，提示去“定制打印”页；首页不再直接生成内容 |
 
 检查要点：
 
-- [ ] 确认后 `POST /api/print/jobs` 返回 **501**（已知未实现，不是回归）
+- [ ] 确认后 `POST /api/print/jobs` 返回 **200 + submitted**，并在 `backend/data/mock_printer/output/<job_id>/` 生成 `document.pdf` 与 `job.json`
+- [ ] 选择“横向”后提交，输出的 PDF 页面 rotation=90（横向 A4）
+- [ ] `POST /api/content/custom/chat` 能用自然语言生成文档（古诗/口算/田字格/课程表等）并返回可预览 PDF
+- [ ] 定制打印页发送“字大一点/拼音放下面/再加 10 道题”等指令，能更新同一份文档
 - [ ] 文件/设置改变后旧确认令牌失效，再“确认”应提示过期
 - [ ] 对话历史在 `/api/chat/history` 和页面刷新后仍存在
 - [ ] `/api/files/{id}/thumbnail`：PDF/图片 200；Word 409 且提示转换后可见
@@ -345,14 +354,20 @@ cd backend
 - `backend/app/content/`：古诗搜索（PydanticAI WebSearch）、拼音校正、注音模板、缓存。
 - `backend/app/renderer/`：Jinja2 模板、Edge `--print-to-pdf`、PyMuPDF 缩略图。
 - `backend/app/printing/`：后端协议、Mock、Windows/SumatraPDF、能力查询、串行提交/幂等。
+- `backend/app/printing/prepare.py`：多文件（PDF/图片/Word）按顺序合成单一 PDF、页码、横竖向旋转。
+- `backend/app/content/custom.py`：通用定制打印 Agent（自然语言 → 结构化文档块；工具 `search_web`）。
+- `backend/app/content/templates/document.html`：通用文档块渲染（标题/段落/列表/表格/注音/田字格/分页）。
+- `backend/app/web/routes/content.py`：古诗检索、旧注音接口、通用定制 Agent 接口、预览与打印。
 - `backend/app/ops/cleanup.py`：保留策略清理（尚未调度）。
 
 ### 前端/Electron
 
-- `frontend/src/views/HomeView.vue`：首页布局与交互（原型的主要对照对象）。
+- `frontend/src/views/HomeView.vue`：首页布局与交互（原型的主要对照对象；固定视口、模块内滚动）。
+- `frontend/src/views/ContentView.vue`：定制打印第二页（Agent 对话、文档预览、打印参数）。
 - `frontend/src/stores/app.ts`：文件、状态、消息、任务、WebSocket、打印确认动作。
 - `frontend/src/api/client.ts`：REST 客户端与错误中文转换。
-- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、CommandBar、StatusBar。
+- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、StatusBar（CommandBar 已不在首页使用）。
+- `frontend/src/assets/proto/`：从 `docs/原型图-v1.png` 切出的品牌、吉祥物、底部插画与文件图标。
 - `frontend/vite.config.ts`：构建输出到 `backend/app/web/static`；开发代理 `/api`、`/ws`。
 - `electron/main.ts`：单实例、启动/守护 Python 后端、准备健康检查、加载 Vite/生产页面、退出时结束后端。
 - `electron/preload.ts`：最小 contextBridge API（运行时信息、退出）。
@@ -376,7 +391,8 @@ cd backend
 | Electron 提示“后台服务未能启动” | 检查 `backend/.venv`、依赖、8080 被占用；用 `DIDI_PRINT_DEVTOOLS` 看渲染日志；后端日志在 `backend/data/logs/didi-print.log` |
 | Electron 二进制缺失 | 设置 `ELECTRON_MIRROR` 后 `npx install-electron` |
 | health 显示 `llm=false` | `DEEPSEEK_API_KEY` 未设置，或 `agent.enabled=false`；规则功能仍应可用 |
-| `POST /api/print/jobs` 501 | 已知：PDF 组装/打印流水线未实现，不是回归 |
+| `POST /api/print/jobs` 422 | 打印准备失败（Word 转换/加密 PDF/页码等），响应 `detail` 是中文原因 |
+| 定制打印提示“联网搜索不可用” | 检查 `DEEPSEEK_API_KEY`、余额、`api.deepseek.com` 可达性；也可以直接让 Agent 生成不依赖检索的内容 |
 | 文件卡片出现但缩略图空白 | 首屏懒加载/截图时序；在浏览器确认；Word 不提供缩略图（409） |
 | 收件箱文件不出现 | 后端是否用 `DIDI_PRINT_WATCH=1`；文件大小是否稳定；扩展名是否在白名单 |
 | `.dat` 不出现 | 当前明确拒绝（需求 R1），需真机样本后再实现解码 |
@@ -387,19 +403,14 @@ cd backend
 
 ## 7. 下一步建议
 
-1. **打印主链路（最高优先级）**：把 `file_ids + PrintOptions` 变成单一 PDF：
-   - PDF 用 PyMuPDF 合并；
-   - 图片组走 `ImagePipeline`；
-   - Word 走 `DocPipeline`；
-   - 调 `PrintService.submit`，落库 + Mock/Windows 后端；
-   - 失败时给中文下一步；把 501 换成真实实现。
-2. 让确认按钮/`SUBMIT_PRINT` 真正调用上面的流水线；幂等令牌复用 `confirmation_token`。
-3. 打开 watcher 默认策略（部署时）并做收件箱/微信真实样本验证；处理 `.dat` 样本。
-4. DeepSeek 原生搜索实测（先确认 API 费用/授权）；无能力时降级为“粘贴文本/独立搜索”。
-5. Word COM 与 LibreOffice portable 各转真实作业，做版式对比；SumatraPDF + HP 实机验收。
+1. **UI 逐项对照原型验收（用户负责视觉）**：重点看侧栏品牌/底部插画、Hero 吉祥物边缘、文件卡图标、参数卡与绿色动作卡在 1440×900 和手机尺寸下的比例。
+2. **定制打印 Agent 打磨**：根据真实使用补充块类型（如需图片/表格更复杂版式）、失败重试与超时提示、来源展示、历史记录；注意每次生成都会产生 LLM/Search API 费用。
+3. **Windows/SumatraPDF + HP 实机验收**：把 `print.backend` 改为 `windows`，放好 SumatraPDF，验证真实队列、取消、完成判定。
+4. 打开 watcher 默认策略（部署时）并做收件箱/微信真实样本验证；处理 `.dat` 样本。
+5. Word COM 与 LibreOffice portable 各转真实作业，做版式对比；确认 Word 转换耗时和失败提示。
 6. 接入 PIN 配对与设备令牌；给 `/docs`、静态接口加访问策略。
-7. UI 细节：压缩首页高度（1440×900 指令栏略在折叠线下）、移动端滚动/底部栏、错误态/加载态/大字号。
-8. Electron 打包：PyInstaller 后端 + NSIS 安装包 + 自启/看门狗 + 更新签名回滚。
+7. Electron 打包：PyInstaller 后端 + NSIS 安装包 + 自启/看门狗 + 更新签名回滚。
+8. 移动端细节：底部状态栏、定制打印聊天区滚动、输入法遮挡。
 
 ---
 
@@ -416,6 +427,7 @@ cd backend
 - 家中打印机是否 HP LaserJet M1005；彩色/双面/纸张能力。
 - 家里微信版本、实际数据目录、自动下载开关、班级群文件噪音。
 - 妈妈手机系统（iOS/Android）、是否接受局域网书签/扫码。
-- DeepSeek 账号额度、原生联网搜索是否可用、是否允许真实调用测试。
+- DeepSeek 账号额度与 Search API 权限：已验证 `POST /v1/tools/search` 可用；官方计费为每 1000 次成功请求 5 元，另有模型 token 费用，QPS 100。
+- 定制打印 Agent 每次生成都会调用 LLM；需要确认可接受的使用频率与费用。
 - 是否安装 Tailscale/ZeroTier 做可选远程运维；不做端口映射。
 - LibreOffice portable 版本与低配电脑转换耗时。

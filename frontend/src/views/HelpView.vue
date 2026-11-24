@@ -7,6 +7,7 @@ const commands = [
   { say: '只打第 2 张', note: '文件不确定时按编号选择' },
   { say: '打印数学作业', note: '按文件名里的科目查找' },
   { say: '取消 / 状态 / 帮助', note: '随时可用，不依赖网络' },
+  { say: '定制打印', note: '古诗注音等个性化内容：先搜索、调整、预览，再打印' },
 ];
 
 const steps = [
@@ -78,9 +79,9 @@ const troubleshoot = [
 
 <style scoped>
 .page {
-  max-width: 1100px;
+  max-width: 1380px;
   margin: 0 auto;
-  padding: 30px 28px;
+  padding: 16px 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -113,9 +114,9 @@ const troubleshoot = [
 }
 
 .step-card {
-  background: linear-gradient(155deg, #f4f9ff, #e8f2ff);
+  background: #f2f8ff;
   border: 1px solid rgba(90, 150, 225, 0.16);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 22px;
 }
 
@@ -152,9 +153,8 @@ const troubleshoot = [
 .card {
   background: #fff;
   border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 22px;
-  box-shadow: 0 12px 28px rgba(32, 90, 170, 0.06);
 }
 
 .card-title {
@@ -190,7 +190,7 @@ const troubleshoot = [
 .command-list code {
   flex: 0 0 132px;
   padding: 5px 9px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #f2f7ff;
   color: #2d5f96;
   font-family: inherit;
@@ -222,7 +222,7 @@ const troubleshoot = [
   align-items: center;
   gap: 13px;
   padding: 16px 20px;
-  border-radius: 16px;
+  border-radius: 10px;
   background: #f6faff;
   border: 1px solid #e3eefb;
   color: #5c7b9a;

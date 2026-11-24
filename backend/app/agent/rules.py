@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.agent.state import ConversationState, SessionStage
-from app.printing.base import ColorMode, DuplexMode
+from app.printing.base import ColorMode, DuplexMode, Orientation
 
 _CN_DIGITS = {
     "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
@@ -47,6 +47,7 @@ class RuleMatch:
     copies: int | None = None
     color: ColorMode | None = None
     duplex: DuplexMode | None = None
+    orientation: Orientation | None = None
     paper: str | None = None
     file_query: str | None = None
     raw: str = ""
@@ -85,7 +86,15 @@ def _last_position(message: str, candidates: dict[str, int]) -> int | None:
     return max(found, key=lambda item: item[0])[1]
 
 
-def _extract_options(message: str) -> tuple[int | None, ColorMode | None, DuplexMode | None, str | None]:
+def _extract_options(
+    message: str,
+) -> tuple[
+    int | None,
+    ColorMode | None,
+    DuplexMode | None,
+    str | None,
+    Orientation | None,
+]:
     copies = None
     if match := _COPIES_RE.search(message):
         copies = parse_count(match.group(1))
@@ -100,12 +109,22 @@ def _extract_options(message: str) -> tuple[int | None, ColorMode | None, Duplex
     if duplex_value is not None:
         duplex = DuplexMode.DUPLEX if duplex_value else DuplexMode.SIMPLEX
 
+    orientation_value = _last_position(
+        message,
+        {"横向": 1, "横版": 1, "横着打": 1, "纵向": 0, "竖版": 0, "竖着打": 0},
+    )
+    orientation = None
+    if orientation_value is not None:
+        orientation = (
+            Orientation.LANDSCAPE if orientation_value else Orientation.PORTRAIT
+        )
+
     paper = None
     if "A5" in message.upper():
         paper = "A5"
     elif "A4" in message.upper():
         paper = "A4"
-    return copies, color, duplex, paper
+    return copies, color, duplex, paper, orientation
 
 
 def _extract_file_query(message: str) -> str | None:
@@ -166,12 +185,13 @@ class RuleEngine:
         if _COPIES_RE.fullmatch(compact) or re.fullmatch(
             r"(?:改成|打|打印|来)?\s*(?:\d+|[零〇一二两三四五六七八九十]+)\s*份", compact
         ):
-            copies, color, duplex, paper = _extract_options(compact)
+            copies, color, duplex, paper, orientation = _extract_options(compact)
             return RuleMatch(
                 RuleKind.PRINT,
                 copies=copies,
                 color=color,
                 duplex=duplex,
+                orientation=orientation,
                 paper=paper,
                 file_query="selected" if state.selected_file_ids else "latest",
                 raw=text,
@@ -186,12 +206,13 @@ class RuleEngine:
             or re.search(r"(?:帮我|给我|来)\s*(?:一|两|二|三|\d+)?\s*份", compact) is not None
         )
         if print_hit:
-            copies, color, duplex, paper = _extract_options(compact)
+            copies, color, duplex, paper, orientation = _extract_options(compact)
             return RuleMatch(
                 RuleKind.PRINT,
                 copies=copies,
                 color=color,
                 duplex=duplex,
+                orientation=orientation,
                 paper=paper,
                 file_query=_extract_file_query(compact),
                 raw=text,

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { RouterLink } from 'vue-router';
+import AppIcon from './AppIcon.vue';
 import { useAppStore } from '../stores/app';
 import { printerStateText, printerTone } from '../utils/format';
 
@@ -44,16 +46,22 @@ const clock = computed(() =>
 
 <template>
   <footer class="status-bar">
-    <span class="status-item">
+    <span class="tip">
+      <AppIcon name="bulb" :size="16" />
+      小提示：打印完成后，您可以在
+      <RouterLink to="/records" class="tip-link">「打印记录」</RouterLink>
+      中查看状态哦~
+    </span>
+    <span class="spacer"></span>
+    <span class="status-item printer">
       <span class="dot" :class="tone"></span>
       {{ printerName }} · {{ stateText }}
     </span>
-    <span class="status-item">微信 {{ wechatText }}</span>
-    <span class="status-item">待打印 {{ pending }}</span>
-    <span class="spacer"></span>
+    <span class="status-item wechat">微信 {{ wechatText }}</span>
+    <span class="status-item pending">待打印 {{ pending }}</span>
     <span class="status-item clock">{{ clock }}</span>
     <span class="status-item">
-      <span class="dot" :class="store.connected ? 'ok' : 'warn'"></span>
+      <AppIcon name="wifi" :size="16" />
       {{ store.connected ? '已连接' : '重连中' }}
     </span>
   </footer>
@@ -61,22 +69,43 @@ const clock = computed(() =>
 
 <style scoped>
 .status-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 22px;
-  min-height: 42px;
-  padding: 0 28px;
-  border-top: 1px solid rgba(80, 140, 220, 0.14);
-  background: rgba(255, 255, 255, 0.72);
+  gap: 18px;
+  height: 44px;
+  margin: 0 24px 14px;
+  padding: 0 16px;
+  border-radius: 8px;
+  background: #e9f0fd;
   color: #6e87a0;
-  font-size: 12.5px;
-  backdrop-filter: blur(14px);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #6f89a3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tip-link {
+  color: #2f7cf6;
+  text-decoration: none;
+}
+
+.tip-link:hover {
+  text-decoration: underline;
 }
 
 .status-item {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   white-space: nowrap;
 }
 
@@ -93,25 +122,34 @@ const clock = computed(() =>
 
 .dot.ok {
   background: #2cc077;
-  box-shadow: 0 0 0 4px rgba(44, 192, 119, 0.12);
 }
 
 .dot.warn {
   background: #f0a23a;
-  box-shadow: 0 0 0 4px rgba(240, 162, 58, 0.14);
 }
 
 .dot.bad {
   background: #ec5b5b;
-  box-shadow: 0 0 0 4px rgba(236, 91, 91, 0.14);
+}
+
+@media (max-width: 1200px) {
+  .wechat,
+  .pending {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
   .status-bar {
     gap: 12px;
-    padding: 0 14px;
+    margin: 0 10px 10px;
+    padding: 0 12px;
     overflow-x: auto;
     font-size: 11.5px;
+  }
+
+  .tip {
+    display: none;
   }
 
   .clock {

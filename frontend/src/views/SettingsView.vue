@@ -164,9 +164,9 @@ const capabilityText = computed(() => {
 
 <style scoped>
 .page {
-  max-width: 1180px;
+  max-width: 1380px;
   margin: 0 auto;
-  padding: 30px 28px;
+  padding: 16px 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -206,7 +206,7 @@ const capabilityText = computed(() => {
   border: 1px solid #dfeafa;
   background: #fff;
   color: #3f6f9f;
-  border-radius: 11px;
+  border-radius: 8px;
   padding: 9px 14px;
   font-size: 13px;
   cursor: pointer;
@@ -222,9 +222,8 @@ const capabilityText = computed(() => {
 .card {
   background: #fff;
   border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 22px;
-  box-shadow: 0 12px 28px rgba(32, 90, 170, 0.06);
 }
 
 .card-title {
@@ -283,7 +282,7 @@ dd {
 .note {
   margin: 16px 0 0;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 7px;
   background: #f6faff;
   color: #6c87a2;
   font-size: 12px;

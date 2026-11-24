@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue';
 import type { FileItem } from '../types';
 import { formatTime } from '../utils/format';
 import AppIcon from './AppIcon.vue';
+import pdfIcon from '../assets/proto/icon_pdf.png';
+import wordIcon from '../assets/proto/icon_word.png';
 
 const props = defineProps<{ file: FileItem; selected?: boolean }>();
 const emit = defineEmits<{ select: [fileId: string] }>();
@@ -15,26 +17,23 @@ watch(
   },
 );
 
-const kindLabel = computed(() => {
-  switch (props.file.kind) {
-    case 'pdf':
-      return 'PDF';
-    case 'word':
-      return 'W';
-    case 'image':
-      return '图';
-    default:
-      return '文件';
+const iconSrc = computed(() => {
+  if (props.file.kind === 'pdf') {
+    return pdfIcon;
   }
+  if (props.file.kind === 'word') {
+    return wordIcon;
+  }
+  return '';
 });
 
-const canShowImage = computed(
-  () => (props.file.kind === 'pdf' || props.file.kind === 'image') && !imageFailed.value,
+const canShowThumbnail = computed(
+  () => props.file.kind === 'image' && !imageFailed.value,
 );
 
-const meta = computed(() => {
+const sizeText = computed(() => {
   const pages = props.file.pages ? `${props.file.pages} 页 · ` : '';
-  return `${pages}${props.file.size_mb} MB · ${formatTime(props.file.received_at)}`;
+  return `${pages}${props.file.size_mb} MB`;
 });
 </script>
 
@@ -46,20 +45,28 @@ const meta = computed(() => {
     @click="emit('select', props.file.id)"
   >
     <span v-if="props.selected" class="selected-mark">
-      <AppIcon name="check" :size="15" />
+      <AppIcon name="check" :size="14" />
     </span>
     <span class="thumb">
       <img
-        v-if="canShowImage"
+        v-if="canShowThumbnail"
         :src="props.file.thumbnail_url"
         :alt="props.file.name"
         loading="lazy"
+        class="thumbnail"
         @error="imageFailed = true"
       />
-      <span v-else class="file-badge" :class="props.file.kind">{{ kindLabel }}</span>
+      <img
+        v-else-if="iconSrc"
+        :src="iconSrc"
+        alt=""
+        class="kind-icon"
+      />
+      <span v-else class="file-badge">文件</span>
     </span>
     <span class="name" :title="props.file.name">{{ props.file.name }}</span>
-    <span class="meta">{{ meta }}</span>
+    <span class="meta">{{ sizeText }}</span>
+    <span class="meta">{{ formatTime(props.file.received_at) }}</span>
   </button>
 </template>
 
@@ -69,37 +76,35 @@ const meta = computed(() => {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 2px;
   min-width: 0;
-  padding: 12px;
-  border: 1.5px solid #e4eef9;
-  border-radius: 18px;
+  height: 100%;
+  padding: 8px 8px 9px;
+  border: 1.5px solid #e6eef9;
+  border-radius: 10px;
   background: #fff;
   cursor: pointer;
   text-align: left;
   font: inherit;
   color: inherit;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  transition: border-color 0.18s ease, filter 0.15s ease;
 }
 
 .file-card:hover {
   border-color: #b9d6fb;
-  box-shadow: 0 10px 24px rgba(38, 106, 200, 0.1);
-  transform: translateY(-1px);
 }
 
 .file-card.selected {
   border-color: #2f7cf6;
-  box-shadow: 0 12px 26px rgba(47, 124, 246, 0.16);
 }
 
 .selected-mark {
   position: absolute;
-  top: 9px;
-  right: 9px;
+  top: 7px;
+  right: 7px;
   z-index: 2;
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -108,51 +113,42 @@ const meta = computed(() => {
 }
 
 .thumb {
-  height: 104px;
-  border-radius: 12px;
-  background: linear-gradient(150deg, #f3f8ff, #eaf3ff);
+  flex: 1;
+  min-height: 70px;
+  border-radius: 6px;
   display: grid;
   place-items: center;
   overflow: hidden;
 }
 
-.thumb img {
+.thumbnail {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: 6px;
+}
+
+.kind-icon {
+  width: 58px;
+  height: 66px;
+  object-fit: contain;
 }
 
 .file-badge {
-  width: 58px;
-  height: 66px;
-  border-radius: 12px;
+  width: 54px;
+  height: 62px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   color: #fff;
-  font-weight: 800;
-  font-size: 19px;
-  letter-spacing: 0.02em;
-  box-shadow: 0 8px 18px rgba(31, 79, 145, 0.16);
-}
-
-.file-badge.pdf {
-  background: linear-gradient(145deg, #ff7a7a, #ef4444);
-}
-
-.file-badge.word {
-  background: linear-gradient(145deg, #5b9cff, #2b6fe4);
-}
-
-.file-badge.image {
-  background: linear-gradient(145deg, #59cf9a, #239d6a);
-}
-
-.file-badge.other {
-  background: linear-gradient(145deg, #a6b6c9, #70869e);
+  background: #8aa0b5;
+  font-weight: 700;
+  font-size: 13px;
 }
 
 .name {
-  font-size: 14px;
+  margin-top: 4px;
+  font-size: 13px;
   font-weight: 600;
   color: #1b3550;
   overflow: hidden;
@@ -161,7 +157,19 @@ const meta = computed(() => {
 }
 
 .meta {
-  font-size: 12px;
-  color: #849bb3;
+  font-size: 11px;
+  color: #8aa2ba;
+  line-height: 1.3;
+}
+
+@media (max-width: 900px) {
+  .file-card {
+    height: auto;
+  }
+
+  .thumb {
+    flex: none;
+    height: 88px;
+  }
 }
 </style>

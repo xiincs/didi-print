@@ -36,7 +36,7 @@ function onEnter(event: KeyboardEvent): void {
         v-model="text"
         type="text"
         maxlength="2000"
-        placeholder="也可以直接说：打印两份 / 打印《静夜思》注音版"
+        placeholder="也可以直接说：打印两份 / 打印最新 / 只打第 2 张"
         :disabled="store.loading"
         @keydown.enter="onEnter"
       />
@@ -45,7 +45,7 @@ function onEnter(event: KeyboardEvent): void {
       </button>
     </div>
     <p v-if="store.error" class="error">{{ store.error }}</p>
-    <p v-else class="tip">小提示：打印前一定会先让你确认，不会直接出纸。</p>
+    <p v-else class="tip">小提示：打印前一定会先让你确认；古诗注音等个性化内容请在“定制打印”页面完成。</p>
   </section>
 </template>
 
@@ -55,7 +55,7 @@ function onEnter(event: KeyboardEvent): void {
   flex-direction: column;
   gap: 10px;
   padding: 14px 18px;
-  border-radius: 20px;
+  border-radius: 12px;
   border: 1px solid rgba(90, 150, 225, 0.16);
   background: rgba(255, 255, 255, 0.88);
 }
@@ -70,7 +70,7 @@ function onEnter(event: KeyboardEvent): void {
   border: 1px solid #e1ecf9;
   background: #f7fbff;
   color: #53718f;
-  border-radius: 999px;
+  border-radius: 6px;
   padding: 6px 12px;
   font-size: 12px;
   cursor: pointer;
@@ -91,7 +91,7 @@ function onEnter(event: KeyboardEvent): void {
   min-width: 0;
   height: 44px;
   border: 1.5px solid #e0ebf7;
-  border-radius: 12px;
+  border-radius: 8px;
   background: #fbfdff;
   padding: 0 14px;
   font-size: 14px;
@@ -106,8 +106,8 @@ function onEnter(event: KeyboardEvent): void {
 .send {
   min-width: 90px;
   border: none;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #3182f6, #1f6fed);
+  border-radius: 8px;
+  background: #2f7cf6;
   color: #fff;
   font-size: 14px;
   font-weight: 600;

@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import type { PrintOptions, PrinterCapabilities } from '../types';
+import type { PrintOptions } from '../types';
 
 const options = defineModel<PrintOptions>({ required: true });
-const props = defineProps<{ capabilities?: PrinterCapabilities | null }>();
-
-const canColor = computed(() => props.capabilities?.supports_color !== false);
-const canDuplex = computed(() => props.capabilities?.supports_duplex !== false);
-const hasWarnings = computed(() => !canColor.value || !canDuplex.value);
 
 function changeCopies(delta: number): void {
   const next = Math.min(99, Math.max(1, options.value.copies + delta));
   options.value = { ...options.value, copies: next };
+}
+
+function setOrientation(value: 'portrait' | 'landscape'): void {
+  options.value = { ...options.value, orientation: value };
 }
 </script>
 
@@ -22,7 +20,7 @@ function changeCopies(delta: number): void {
       <h2>设置打印参数</h2>
     </header>
 
-    <div class="option-grid">
+    <div class="option-grid main">
       <label class="field">
         <span>打印份数</span>
         <div class="stepper">
@@ -40,21 +38,25 @@ function changeCopies(delta: number): void {
         </select>
       </label>
 
-      <label class="field">
-        <span>颜色模式</span>
-        <select v-model="options.color" :disabled="!canColor">
-          <option value="mono">黑白</option>
-          <option value="color" :disabled="!canColor">彩色</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>单双面</span>
-        <select v-model="options.duplex" :disabled="!canDuplex">
-          <option value="simplex">单面</option>
-          <option value="duplex" :disabled="!canDuplex">双面</option>
-        </select>
-      </label>
+      <div class="field">
+        <span>打印方向</span>
+        <div class="segmented">
+          <button
+            type="button"
+            :class="{ active: options.orientation === 'portrait' }"
+            @click="setOrientation('portrait')"
+          >
+            纵向
+          </button>
+          <button
+            type="button"
+            :class="{ active: options.orientation === 'landscape' }"
+            @click="setOrientation('landscape')"
+          >
+            横向
+          </button>
+        </div>
+      </div>
 
       <label class="field">
         <span>页面缩放</span>
@@ -64,41 +66,34 @@ function changeCopies(delta: number): void {
         </select>
       </label>
     </div>
-
-    <p v-if="hasWarnings" class="hint">
-      打印机能力有限：{{ !canColor ? '不支持彩色' : '' }}{{ !canColor && !canDuplex ? '，' : '' }}{{
-        !canDuplex ? '不支持自动双面' : ''
-      }}。系统会自动使用安全设置。
-    </p>
   </section>
 </template>
 
 <style scoped>
 .options-card {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 22px;
-  padding: 22px;
-  box-shadow: 0 12px 30px rgba(32, 90, 170, 0.08);
+  background: #fff;
+  border: 1px solid rgba(90, 150, 225, 0.12);
+  border-radius: 12px;
+  padding: 16px 20px;
 }
 
 .card-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 18px;
+  margin-bottom: 10px;
 }
 
 .step {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #eaf3ff;
-  color: #2f7cf6;
+  background: #2f7cf6;
+  color: #fff;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .card-head h2 {
@@ -109,61 +104,60 @@ function changeCopies(delta: number): void {
 
 .option-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
+}
+
+.option-grid.main {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
 .field > span {
-  font-size: 12.5px;
+  font-size: 12px;
   color: #7089a3;
 }
 
 .field select {
-  height: 44px;
+  height: 40px;
   border: 1.5px solid #e0ebf7;
-  border-radius: 12px;
-  padding: 0 12px;
+  border-radius: 7px;
+  padding: 0 10px;
   background: #fbfdff;
   color: #1d3853;
-  font-size: 14px;
+  font-size: 13px;
   outline: none;
+  width: 100%;
 }
 
 .field select:focus {
   border-color: #9fc8fb;
 }
 
-.field select:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .stepper {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 44px;
+  height: 40px;
   border: 1.5px solid #e0ebf7;
-  border-radius: 12px;
+  border-radius: 7px;
   background: #fbfdff;
   padding: 0 6px;
 }
 
 .stepper button {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border: none;
-  border-radius: 9px;
+  border-radius: 6px;
   background: #eef5ff;
   color: #2f7cf6;
-  font-size: 18px;
+  font-size: 17px;
   cursor: pointer;
 }
 
@@ -172,28 +166,36 @@ function changeCopies(delta: number): void {
 }
 
 .stepper strong {
-  font-size: 17px;
+  font-size: 15px;
   color: #17324d;
 }
 
-.hint {
-  margin: 16px 0 0;
-  font-size: 12px;
-  color: #b17a27;
-  background: #fff9ec;
-  border-radius: 10px;
-  padding: 9px 12px;
+.segmented {
+  display: flex;
+  gap: 4px;
+  height: 40px;
+  padding: 3px;
+  border-radius: 7px;
+  background: #eef5ff;
 }
 
-@media (max-width: 1100px) {
-  .option-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.segmented button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #5f7f9f;
+  font-size: 12.5px;
+  cursor: pointer;
 }
 
-@media (max-width: 620px) {
-  .option-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.segmented button.active {
+  background: #2f7cf6;
+  color: #fff;
+  font-weight: 600;
 }
 </style>

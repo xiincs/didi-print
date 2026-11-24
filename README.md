@@ -5,7 +5,7 @@
 - 需求规格：[docs/requirements.md](docs/requirements.md)
 - 界面原型：[docs/原型图-v1.png](docs/原型图-v1.png)
 - 开发交接：[docs/handoff.md](docs/handoff.md)（下轮 UI/功能/本机检查清单）
-- 当前阶段：**骨架已搭建，等待按里程碑实现功能**
+- 当前阶段：**M1 骨架 + 打印主链路已通 Mock + 定制打印 Agent 可用**
 
 ## 关键决策
 
@@ -157,25 +157,25 @@ npm run build:web      # 或 npm run dev:web
 - FastAPI 应用、`/healthz`、文件列表/缩略图、聊天、打印机状态、WebSocket 事件总线。
 - PydanticAI 2.73 Agent 工厂（DeepSeek `deepseek-flash`）、7 个白名单工具、规则兜底、确认状态机与令牌失效。
 - Mock 打印后端（PDF + job.json + 状态注入）、Windows/SumatraPDF 后端骨架。
+- **打印主链路**：PDF/图片/Word → 单一 PDF（PyMuPDF 合并、页码、横竖向）→ Mock 提交 + 落库 + 幂等。
+- **定制打印 Agent**：自然语言 → 通用结构化文档（文本/拼音/列表/表格/田字格/分页）→ Edge PDF 预览 → 打印；支持多轮修改。
+- DeepSeek **Search API**（`POST /v1/tools/search`）联网检索已实测；注意 PydanticAI `WebSearch` 与 DeepSeek Chat 接口不兼容。
 - 微信目录探测、稳定检测、入库去重、`.dat` 明确拒绝与引导。
-- 图片质量评估/温和增强/A4 PDF、文档转换后端骨架、古诗注音模板与 Edge PDF 渲染骨架。
-- Vue 3 大屏/手机响应式页面骨架、Electron 主进程/preload（已编译）、PyInstaller 构建脚本。
-- 后端 23 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
+- 图片质量评估/温和增强/A4 PDF、文档转换后端、古诗注音模板与 Edge PDF 渲染。
+- Vue 3 大屏/手机响应式页面：首页按原型重排（固定视口、模块内滚动）、新增“定制打印”第二页；切图素材在 `frontend/src/assets/proto/`。
+- 后端 36 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
 
 尚未验证 / 未接通：
 
-- DeepSeek 原生联网搜索的真实调用与返回结构（需求要求实测）。
-- 真实 HP 打印机、Windows 打印队列、扫描件/Word 转换的实机效果。
-- 打印流水线：`POST /api/print/jobs` 目前只校验确认令牌并返回 501，等待把“文件/图片 → PDF → 打印机”串联起来。
-- PIN 配对鉴权尚未接入路由（服务骨架已有）；Electron 安装包尚未实际构建。
+- 真实 HP 打印机、Windows 打印队列（SumatraPDF）、Word/LibreOffice 真实作业版式对比。
+- PIN 配对鉴权尚未接入路由；Electron 安装包尚未实际构建。
 - 微信 `.dat` 解码：在真机样本验证前明确拒绝，不猜测算法。
+- 首页/定制打印页的最终视觉仍需按原型逐项人工验收。
 
 下一步（建议顺序）：
 
-1. 微信目录/收件箱真实样本联调 + `.dat` 解码验证（M1 技术验证）。
-2. Mock 打印链路端到端：入库 → 预览 → 确认 → job.json。
-3. PDF/图片预处理与预览缩略图接入。
-4. PydanticAI 工具接入真实服务，DeepSeek 原生联网搜索实测。
-5. 古诗注音模板与 Edge PDF 渲染。
-6. LibreOffice/Word COM 转换、Windows 打印后端。
-7. PIN 配对、局域网限制、日志/清理、安装与更新。
+1. UI 按 `docs/原型图-v1.png` 逐项验收并微调（用户负责视觉）。
+2. 微信目录/收件箱真实样本联调 + `.dat` 解码验证（M1 技术验证）。
+3. Windows/SumatraPDF + HP 实机验收；Word COM 与 LibreOffice 版式对比。
+4. 定制打印 Agent 质量与费用观察（块类型、超时、失败重试、来源展示）。
+5. PIN 配对、局域网限制、日志/清理、安装与更新。

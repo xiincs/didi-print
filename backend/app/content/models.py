@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -95,3 +96,50 @@ class RenderedDocument(BaseModel):
     cache_key: str
     source_url: str
     warnings: list[str] = Field(default_factory=list)
+
+
+class DocumentBlockType(StrEnum):
+    HEADING = "heading"
+    PARAGRAPH = "paragraph"
+    LIST = "list"
+    TABLE = "table"
+    PINYIN = "pinyin"
+    GRID = "grid"
+    DIVIDER = "divider"
+    PAGE_BREAK = "page_break"
+
+
+class CustomBlock(BaseModel):
+    """通用文档块：Agent 自由组合，渲染器只认这些安全类型。"""
+
+    type: DocumentBlockType
+    text: str = ""
+    level: int = Field(default=1, ge=1, le=3)
+    items: list[str] = Field(default_factory=list, max_length=200)
+    ordered: bool = False
+    headers: list[str] = Field(default_factory=list, max_length=12)
+    rows: list[list[str]] = Field(default_factory=list, max_length=200)
+    lines: list[str] = Field(default_factory=list, max_length=200)
+    pinyin_position: PinyinPosition = PinyinPosition.ABOVE
+    grid_rows: int = Field(default=0, ge=0, le=40)
+    grid_cols: int = Field(default=0, ge=0, le=30)
+    grid_style: Literal["tian", "blank"] = "tian"
+
+
+class CustomDocument(BaseModel):
+    """Agent 生成的完整打印文档；每次对话都输出整份新文档。"""
+
+    title: str = Field(min_length=1, max_length=80)
+    subtitle: str = Field(default="", max_length=200)
+    blocks: list[CustomBlock] = Field(min_length=1, max_length=120)
+    font_size_pt: int = Field(default=16, ge=10, le=32)
+    paper: Literal["A4", "A5"] = "A4"
+    orientation: Literal["portrait", "landscape"] = "portrait"
+    source_url: str = ""
+    source_name: str = ""
+    notes: str = Field(default="", max_length=1000)
+
+
+class CustomDraft(BaseModel):
+    reply: str
+    document: CustomDocument

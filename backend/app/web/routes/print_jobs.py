@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
 from fastapi import APIRouter, HTTPException, Query
 
+from app.printing.prepare import PrintPrepareError
+from app.storage.models import FileStatus, PrintJobStatus
 from app.web.deps import RuntimeDep
 from app.web.schemas import PrinterOut, PrintJobOut, PrintSubmitRequest
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api", tags=["print"])
+
+_BLOCKED_FILE_STATUSES = {FileStatus.FAILED, FileStatus.IGNORED, FileStatus.DELETED}
 
 
 @router.get("/printers", response_model=PrinterOut)
@@ -32,8 +41,15 @@ def get_job(job_id: str, runtime: RuntimeDep) -> PrintJobOut:
 
 
 @router.post("/print/jobs", response_model=PrintJobOut)
-def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJobOut:
-    """校验确认令牌。PDF 准备流水线尚未串联，当前返回 501。"""
+async def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJobOut:
+    """确认后把文件合成一个 PDF 并提交到打印后端。"""
+    # 幂等优先：重复点击/超时重试直接返回同一个任务，即便确认令牌已失效。
+    if payload.idempotency_key:
+        existing = runtime.print_service.find_by_idempotency_key(payload.idempotency_key)
+        if existing is not None:
+            logger.info("打印任务幂等命中: %s", existing.id)
+            return PrintJobOut.from_record(existing)
+
     state = runtime.agent_service.state_for(payload.session_id)
     if not state.token_valid(payload.confirmation_token):
         raise HTTPException(status_code=409, detail="确认已经过期，请重新说“打印”。")
@@ -41,13 +57,55 @@ def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJobOut:
         raise HTTPException(status_code=409, detail="文件已经变化，请重新确认。")
     if payload.options != state.options:
         raise HTTPException(status_code=409, detail="打印设置已经变化，请重新确认。")
-    raise HTTPException(
-        status_code=501,
-        detail=(
-            "打印流水线（PDF/图片合成、文档转换）尚未串联。"
-            "Mock 打印后端、任务落库与取消接口已经就绪，等待 M1 接入。"
-        ),
+
+    records = []
+    for file_id in payload.file_ids:
+        record = runtime.file_repo.get(file_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404, detail="有文件找不到了，请刷新文件列表后重试。"
+            )
+        if record.status in _BLOCKED_FILE_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"“{record.display_name}”现在不能打印，请重新放入文件。",
+            )
+        records.append(record)
+
+    try:
+        prepared = await asyncio.to_thread(
+            runtime.print_pipeline.prepare, records, payload.options
+        )
+    except PrintPrepareError as exc:
+        logger.warning("打印准备失败: %s", exc)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("准备打印文件时出现异常")
+        raise HTTPException(
+            status_code=500,
+            detail="准备打印文件时出错了，请重试或换一份文件。",
+        ) from None
+
+    if prepared.warnings:
+        logger.info("打印准备提示: %s", "；".join(prepared.warnings))
+
+    job = await runtime.print_service.submit(
+        prepared.pdf_path,
+        payload.file_ids,
+        payload.options,
+        idempotency_key=payload.idempotency_key,
     )
+
+    if job.status is PrintJobStatus.SUBMITTED:
+        state.mark_submitted()
+    elif job.status in {
+        PrintJobStatus.FAILED,
+        PrintJobStatus.CANCELLED,
+        PrintJobStatus.UNKNOWN,
+    }:
+        state.mark_error()
+
+    return PrintJobOut.from_record(job)
 
 
 @router.post("/print/jobs/{job_id}/cancel", response_model=PrintJobOut)

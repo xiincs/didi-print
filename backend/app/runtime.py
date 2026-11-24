@@ -11,6 +11,7 @@ from app import __version__
 from app.agent.schemas import FileSummary
 from app.agent.service import AgentService
 from app.config import Settings
+from app.content.custom import CustomContentAgent
 from app.content.poem import PoemService
 from app.content.search import DeepSeekPoemSearch, PoemSearchService
 from app.content.studio import ContentStudio
@@ -18,6 +19,7 @@ from app.docpipe.service import DocPipeline
 from app.imagepipe.pipeline import ImagePipeline
 from app.ingest.service import IngestService
 from app.paths import ensure_runtime_dirs
+from app.printing.prepare import PrintPipeline
 from app.printing.service import PrintService, create_printer_backend
 from app.storage.db import Database
 from app.storage.models import FileStatus
@@ -48,6 +50,9 @@ class AppRuntime:
         self.ingest_service = IngestService(settings, self.file_repo)
         self.doc_pipeline = DocPipeline(settings)
         self.image_pipeline = ImagePipeline(settings)
+        self.print_pipeline = PrintPipeline(
+            settings, self.doc_pipeline, self.image_pipeline
+        )
         self.watcher = WatchService(
             settings, self.ingest_service, on_ingested=self._on_file_ingested
         )
@@ -59,6 +64,7 @@ class AppRuntime:
         )
         self.poem_service = PoemService(settings, poem_search)
         self.content_studio = ContentStudio(settings, self.poem_service)
+        self.custom_content_agent = CustomContentAgent(settings)
         self.agent_service = AgentService(
             settings,
             files=self.file_repo,

@@ -17,7 +17,7 @@ from app.agent.rules import RuleEngine, RuleKind, RuleMatch
 from app.agent.schemas import AgentAction, AgentReply, FileSummary, Intent
 from app.agent.state import ConversationState, SessionStage, SessionStore
 from app.config import Settings
-from app.printing.base import ColorMode, DuplexMode, PrintOptions
+from app.printing.base import ColorMode, DuplexMode, Orientation, PrintOptions
 from app.storage.models import FileRecord, FileStatus
 
 logger = logging.getLogger(__name__)
@@ -163,16 +163,15 @@ class AgentService:
             return self._preview_reply(match, state)
 
         if match.kind is RuleKind.CONTENT:
-            if self.llm_ready:
-                return await self._run_llm(message, state)
+            # 个性化内容统一走“定制打印”页，首页只负责文件打印。
             return AgentReply(
                 message=(
-                    "古诗注音需要联网检索原文和来源。当前还没有配置 DeepSeek 密钥，"
-                    "先试试普通的“打印”或“打印最新”。"
+                    "古诗注音等个性化打印已经移到左侧“定制打印”页面。"
+                    "在那里可以先搜索原文、调整拼音和字号，预览满意后再打印。"
                 ),
                 intent=Intent.CONTENT,
                 action=AgentAction.CONTENT_SEARCH,
-                data={"query": match.raw},
+                data={"query": match.raw, "path": "/content"},
             )
 
         if match.kind is RuleKind.PRINT:
@@ -323,10 +322,13 @@ class AgentService:
         page_text = f"共 {total_pages} 页" if total_pages is not None else "页数待转换后确认"
         color_text = "彩色" if options.color is ColorMode.COLOR else "黑白"
         duplex_text = "双面" if options.duplex is DuplexMode.DUPLEX else "单面"
+        orientation_text = (
+            "横向" if options.orientation is Orientation.LANDSCAPE else "纵向"
+        )
         message = (
             f"准备打印：{_format_names(resolution.files)}；{page_text}；"
-            f"{options.paper}、{color_text}、{duplex_text}、{options.copies} 份。\n"
-            "确认后发送到打印机。"
+            f"{options.paper}、{orientation_text}、{color_text}、{duplex_text}、"
+            f"{options.copies} 份。\n确认后发送到打印机。"
         )
         if total_pages is not None and total_pages > self.settings.print.max_pages_without_confirm:
             message += f"\n这次任务较大（{total_pages} 页），请再确认是否继续。"
@@ -361,6 +363,8 @@ class AgentService:
             patch["color"] = match.color
         if match.duplex is not None:
             patch["duplex"] = match.duplex
+        if match.orientation is not None:
+            patch["orientation"] = match.orientation
         if match.paper is not None:
             patch["paper"] = match.paper
         options = base.model_copy(update=patch)

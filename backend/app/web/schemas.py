@@ -6,6 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.content.models import CustomDocument, PoemOptions, PoemSearchHit
 from app.printing.base import PrinterCapabilities, PrinterStatus, PrintOptions
 from app.storage.models import ChatMessageRecord, FileRecord, PrintJobRecord
 
@@ -36,6 +37,11 @@ class FileOut(BaseModel):
 
 class FileListOut(BaseModel):
     files: list[FileOut] = Field(default_factory=list)
+
+
+class FilePagesOut(BaseModel):
+    page_count: int
+    kind: str
 
 
 class ChatRequest(BaseModel):
@@ -74,6 +80,52 @@ class PrintSubmitRequest(BaseModel):
     options: PrintOptions
     confirmation_token: str = Field(min_length=8)
     idempotency_key: str | None = None
+
+
+class ContentSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class ContentSearchOut(BaseModel):
+    query: str
+    hits: list[PoemSearchHit] = Field(default_factory=list)
+    notes: str = ""
+
+
+class ContentRenderRequest(BaseModel):
+    poem: PoemSearchHit
+    options: PoemOptions = Field(default_factory=PoemOptions)
+
+
+class ContentRenderOut(BaseModel):
+    render_id: str
+    title: str
+    preview_url: str
+    source_url: str
+    source_name: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ContentPrintRequest(BaseModel):
+    options: PrintOptions = Field(default_factory=PrintOptions)
+    idempotency_key: str | None = None
+
+
+class CustomRenderRequest(BaseModel):
+    document: CustomDocument
+
+
+class CustomChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    current_document: CustomDocument | None = None
+
+
+class CustomChatOut(BaseModel):
+    reply: str
+    document: CustomDocument
+    render_id: str
+    preview_url: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class PrintJobOut(BaseModel):

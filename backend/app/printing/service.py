@@ -75,6 +75,9 @@ class PrintService:
     def list_jobs(self, limit: int = 50) -> list[PrintJobRecord]:
         return self.jobs.list_recent(limit)
 
+    def find_by_idempotency_key(self, key: str) -> PrintJobRecord | None:
+        return self.jobs.get_by_idempotency_key(key)
+
     def get_job(self, job_id: str) -> PrintJobRecord | None:
         return self.jobs.get(job_id)
 

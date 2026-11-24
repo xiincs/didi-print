@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
+import LoadingSpinner from '../components/LoadingSpinner.vue';
 import { useAppStore } from '../stores/app';
 import { formatDateTime, jobStatusText } from '../utils/format';
 import type { PrintJob } from '../types';
@@ -28,6 +29,9 @@ function tone(status: string): string {
 }
 
 function fileCount(job: PrintJob): string {
+  if (job.file_ids.length === 0) {
+    return '定制内容';
+  }
   return job.file_ids.length === 1 ? '1 个文件' : `${job.file_ids.length} 个文件`;
 }
 </script>
@@ -41,7 +45,8 @@ function fileCount(job: PrintJob): string {
         <p class="sub">这里记录每一次确认、提交和结果；失败任务会说明下一步。</p>
       </div>
       <button type="button" class="ghost-button" @click="store.loadJobs()">
-        <AppIcon name="records" :size="18" />
+        <LoadingSpinner v-if="store.jobsLoading" :size="15" label="正在刷新打印记录" />
+        <AppIcon v-else name="records" :size="18" />
         刷新
       </button>
     </header>
@@ -62,7 +67,11 @@ function fileCount(job: PrintJob): string {
     </section>
 
     <section class="list-card">
-      <div v-if="store.jobs.length === 0" class="empty">
+      <div v-if="store.jobsLoading && !store.jobs.length" class="empty">
+        <LoadingSpinner :size="30" label="正在读取打印记录" />
+        <p>正在读取打印记录…</p>
+      </div>
+      <div v-else-if="store.jobs.length === 0" class="empty">
         <AppIcon name="records" :size="44" />
         <p>还没有打印记录。打印成功后会显示在这里。</p>
       </div>
@@ -91,9 +100,9 @@ function fileCount(job: PrintJob): string {
 
 <style scoped>
 .page {
-  max-width: 1180px;
+  max-width: 1380px;
   margin: 0 auto;
-  padding: 28px;
+  padding: 16px 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -133,7 +142,7 @@ function fileCount(job: PrintJob): string {
   border: 1px solid #dfeafa;
   background: #fff;
   color: #3f6f9f;
-  border-radius: 11px;
+  border-radius: 8px;
   padding: 9px 14px;
   font-size: 13px;
   cursor: pointer;
@@ -148,12 +157,11 @@ function fileCount(job: PrintJob): string {
 .stat-card {
   background: #fff;
   border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 18px;
+  border-radius: 10px;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: 0 10px 24px rgba(32, 90, 170, 0.06);
 }
 
 .stat-card span {
@@ -169,9 +177,8 @@ function fileCount(job: PrintJob): string {
 .list-card {
   background: rgba(255, 255, 255, 0.9);
   border: 1px solid rgba(90, 150, 225, 0.14);
-  border-radius: 22px;
+  border-radius: 12px;
   padding: 12px;
-  box-shadow: 0 12px 30px rgba(32, 90, 170, 0.08);
 }
 
 .empty {
@@ -200,7 +207,7 @@ function fileCount(job: PrintJob): string {
   justify-content: space-between;
   gap: 16px;
   padding: 16px;
-  border-radius: 14px;
+  border-radius: 8px;
 }
 
 .job-item + .job-item {
@@ -235,7 +242,7 @@ function fileCount(job: PrintJob): string {
 
 .chip {
   padding: 2px 9px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: #f1f7ff;
   color: #5f81a7;
   font-size: 11px;

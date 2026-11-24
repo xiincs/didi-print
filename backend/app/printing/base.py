@@ -27,6 +27,11 @@ class FitMode(StrEnum):
     ACTUAL = "actual"
 
 
+class Orientation(StrEnum):
+    PORTRAIT = "portrait"
+    LANDSCAPE = "landscape"
+
+
 class PrinterState(StrEnum):
     ONLINE = "online"
     OFFLINE = "offline"
@@ -52,6 +57,7 @@ class PrintOptions(BaseModel):
     duplex: DuplexMode = DuplexMode.SIMPLEX
     copies: int = Field(default=1, ge=1, le=999)
     fit: FitMode = FitMode.FIT
+    orientation: Orientation = Orientation.PORTRAIT
     page_range: str | None = None
 
 

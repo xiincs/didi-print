@@ -1,7 +1,14 @@
 import type {
   AgentReply,
   ChatMessage,
+  ContentRender,
+  CustomChatResult,
+  CustomDocument,
   FileItem,
+  FilePages,
+  PoemHit,
+  PoemOptions,
+  PoemSearchResult,
   PrintJob,
   PrintOptions,
   PrinterInfo,
@@ -72,6 +79,14 @@ export const api = {
     return data.files;
   },
 
+  async filePages(fileId: string): Promise<FilePages> {
+    return request<FilePages>(`/api/files/${fileId}/pages`);
+  },
+
+  filePageUrl(fileId: string, page: number): string {
+    return `/api/files/${fileId}/pages/${page}`;
+  },
+
   async systemStatus(): Promise<SystemStatus> {
     return request<SystemStatus>('/api/system/status');
   },
@@ -111,5 +126,39 @@ export const api = {
 
   async cancelJob(jobId: string): Promise<PrintJob> {
     return request<PrintJob>(`/api/print/jobs/${jobId}/cancel`, { method: 'POST' });
+  },
+
+  async searchPoems(query: string): Promise<PoemSearchResult> {
+    return request<PoemSearchResult>('/api/content/poems/search', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    });
+  },
+
+  async renderPoem(poem: PoemHit, options: PoemOptions): Promise<ContentRender> {
+    return request<ContentRender>('/api/content/poems/render', {
+      method: 'POST',
+      body: JSON.stringify({ poem, options }),
+    });
+  },
+
+  async printRender(renderId: string, options: PrintOptions): Promise<PrintJob> {
+    return request<PrintJob>(`/api/content/renders/${renderId}/print`, {
+      method: 'POST',
+      body: JSON.stringify({ options }),
+    });
+  },
+
+  async customChat(
+    message: string,
+    currentDocument: CustomDocument | null,
+  ): Promise<CustomChatResult> {
+    return request<CustomChatResult>('/api/content/custom/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        current_document: currentDocument,
+      }),
+    });
   },
 };

@@ -26,6 +26,8 @@ export const useAppStore = defineStore('app', {
     jobs: [] as PrintJob[],
     lastReply: null as AgentReply | null,
     loading: false,
+    filesLoading: false,
+    jobsLoading: false,
     initialized: false,
     connected: false,
     error: '',
@@ -59,6 +61,7 @@ export const useAppStore = defineStore('app', {
     },
 
     async loadFiles(): Promise<void> {
+      this.filesLoading = true;
       try {
         const files = await api.listFiles();
         this.files = files;
@@ -67,6 +70,8 @@ export const useAppStore = defineStore('app', {
         }
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
+      } finally {
+        this.filesLoading = false;
       }
     },
 
@@ -130,6 +135,9 @@ export const useAppStore = defineStore('app', {
         if (reply.action === 'show_files') {
           await this.loadFiles();
         }
+        if (reply.action === 'submit_print' && reply.confirmation_token && reply.options) {
+          await this.submitReply(reply);
+        }
         return reply;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
@@ -156,24 +164,42 @@ export const useAppStore = defineStore('app', {
         await this.sendMessage('确认');
         return;
       }
+      await this.submitReply(reply);
+    },
+
+    async submitReply(reply: AgentReply): Promise<void> {
+      const token = reply.confirmation_token;
+      const options = reply.options;
+      if (!token || !options) {
+        return;
+      }
       this.loading = true;
       this.error = '';
       try {
         const job = await api.submitPrint({
           session_id: this.sessionId,
           file_ids: reply.file_ids,
-          options: reply.options,
-          confirmation_token: reply.confirmation_token,
-          idempotency_key: reply.confirmation_token,
+          options,
+          confirmation_token: token,
+          idempotency_key: token,
         });
+        const failed = job.status === 'failed';
+        const content = failed
+          ? job.error || '打印没有成功，请检查打印机后重试。'
+          : job.status === 'submitted'
+            ? '已发送到打印机，请到打印机旁取纸。'
+            : `打印任务状态：${job.status}。`;
+        if (failed) {
+          this.error = content;
+        }
         this.messages.push({
           id: localId(),
           role: 'assistant',
-          content: `已提交打印任务（${job.status}）。`,
+          content,
           created_at: new Date().toISOString(),
         });
         this.lastReply = null;
-        await Promise.allSettled([this.loadFiles(), this.refreshStatus()]);
+        await Promise.allSettled([this.loadFiles(), this.refreshStatus(), this.loadJobs()]);
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         this.error = text;
@@ -194,10 +220,13 @@ export const useAppStore = defineStore('app', {
     },
 
     async loadJobs(): Promise<void> {
+      this.jobsLoading = true;
       try {
         this.jobs = await api.printJobs();
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
+      } finally {
+        this.jobsLoading = false;
       }
     },
 
