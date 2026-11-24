@@ -1,0 +1,69 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "didi-print-backend"
+version = "0.1.0"
+description = "滴滴打印：家庭打印助手本地后端（FastAPI + PydanticAI）"
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "Proprietary" }
+
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic>=2.12,<3",
+  "pydantic-settings>=2.7,<3",
+  "pydantic-ai-slim[openai]>=2.73,<3",
+  "PyYAML>=6.0.2,<7",
+  "watchdog>=6.0,<7",
+  "Pillow>=11.0,<13",
+  "pillow-heif>=0.20,<2",
+  "opencv-python-headless>=4.10,<5",
+  "numpy>=2.0,<3",
+  "PyMuPDF>=1.25,<3",
+  "pikepdf>=9.0,<11",
+  "img2pdf>=0.5,<1",
+  "pypinyin>=0.53,<1",
+  "Jinja2>=3.1,<4",
+  "httpx>=0.28,<1",
+  "python-multipart>=0.0.20,<1",
+  "psutil>=6.0,<8",
+  "pywin32>=308; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "httpx>=0.28,<1",
+  "ruff>=0.9",
+]
+packaging = [
+  "pyinstaller>=6.12",
+]
+
+[project.scripts]
+didi-print-backend = "app.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]

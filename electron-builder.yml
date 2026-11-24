@@ -1,0 +1,38 @@
+appId: com.didiprint.desktop
+productName: 滴滴打印
+copyright: Copyright © 2026
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/dist/**/*
+  - package.json
+
+# Python 后端由 PyInstaller 以 onedir 方式产出，再作为只读资源随 Electron 一起分发。
+extraResources:
+  - from: backend/dist/didi-print-backend
+    to: backend
+  - from: vendor
+    to: vendor
+
+asar: true
+asarUnpack:
+  - "**/*.node"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 滴滴打印
+  deleteAppDataOnUninstall: false

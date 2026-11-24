@@ -1,0 +1,85 @@
+# 滴滴打印 · 本地配置示例
+# 复制为 backend/config.yaml 后按家中电脑实际情况修改。
+# 注意：不要把 DeepSeek API Key 写进本文件；密钥由 DEEPSEEK_API_KEY 环境变量
+# 或 Windows DPAPI 凭据存储提供。
+
+app:
+  name: didi-print
+  host: 0.0.0.0          # 手机需通过局域网访问，因此监听所有网卡
+  port: 8080
+  lan_only: true          # 仅允许私网地址；公网访问由防火墙阻止
+  kiosk: true             # Electron 大屏默认全屏
+  auto_fullscreen_on_new_file: true
+  log_level: INFO
+
+wechat:
+  auto_detect: true
+  # 支持 %USERPROFILE% 展开；微信 3.x / 4.x 常见路径都在这里。
+  watch_dirs:
+    - "%USERPROFILE%/Documents/WeChat Files"
+    - "%USERPROFILE%/Documents/xwechat_files"
+  inbox_dir: "./data/inbox"   # 手动投放兜底目录
+  decode_dat_images: true     # 仅本地解码，不上传
+  stable_seconds: 3           # 文件大小/修改时间稳定后才入库
+  ignore_globs:
+    - "*.tmp"
+    - "*.db"
+    - "*.db-wal"
+    - "*.db-shm"
+    - "*.ini"
+    - "*.log"
+
+print:
+  backend: mock               # mock | windows
+  printer_name: ""            # 空 = 系统默认打印机
+  mock_dir: "./data/mock_printer"
+  sumatra_path: "./vendor/SumatraPDF/SumatraPDF.exe"
+  queue_poll_seconds: 2.0
+  max_pages_without_confirm: 20
+  defaults:
+    paper: A4
+    color: mono               # mono | color
+    duplex: simplex           # simplex | duplex
+    copies: 1
+    fit: fit                  # fit | actual
+
+image:
+  target_dpi: 300
+  margin_mm: 10
+  max_long_edge_px: 3000      # 低配电脑先降采样
+  enhance: true
+  split_two_page: auto        # auto | always | never
+  grayscale_for_mono: true
+  max_parallel: 1
+
+agent:
+  enabled: true
+  provider: deepseek
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-flash"
+  api_key_env: "DEEPSEEK_API_KEY"
+  web_search: true            # 待实测：DeepSeek 原生联网搜索参数/返回结构
+  timeout_seconds: 30
+  require_confirmation: true
+  fallback_rules: true        # LLM 不可用时仍支持"打印/取消/状态"
+
+converter:
+  backend: auto               # auto | word-com | libreoffice | remote | mock
+  libreoffice_path: ""        # 空 = 自动探测 vendor/LibreOffice 或系统安装
+  timeout_seconds: 90
+  remote_url: ""              # 可选服务器转换，默认关闭
+
+content:
+  renderer: edge
+  edge_path: ""               # 空 = 自动探测 Microsoft Edge
+  cache_max_mb: 50
+  cache_days: 30
+  poem_require_source: true   # 古诗无来源不打印
+
+storage:
+  data_dir: "./data"          # 相对路径以 backend/config.yaml 所在目录为基准
+  retention_days: 7
+  max_file_mb: 100
+
+remote_ops:
+  tailscale: false            # 可选，不做端口映射

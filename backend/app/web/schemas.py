@@ -1,0 +1,102 @@
+"""HTTP DTO。刻意不包含微信绝对路径等敏感字段。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+from app.printing.base import PrinterCapabilities, PrinterStatus, PrintOptions
+from app.storage.models import ChatMessageRecord, FileRecord, PrintJobRecord
+
+
+class FileOut(BaseModel):
+    id: str
+    name: str
+    kind: str
+    pages: int | None = None
+    size_mb: float
+    received_at: datetime
+    status: str
+    thumbnail_url: str
+
+    @classmethod
+    def from_record(cls, record: FileRecord) -> FileOut:
+        return cls(
+            id=record.id,
+            name=record.display_name,
+            kind=record.kind.value,
+            pages=record.page_count,
+            size_mb=round(record.size_bytes / (1024 * 1024), 1),
+            received_at=record.discovered_at,
+            status=record.status.value,
+            thumbnail_url=f"/api/files/{record.id}/thumbnail",
+        )
+
+
+class FileListOut(BaseModel):
+    files: list[FileOut] = Field(default_factory=list)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    session_id: str = Field(default="default", max_length=128)
+
+
+class ChatHistoryItem(BaseModel):
+    id: str
+    role: str
+    content: str
+    created_at: datetime
+
+    @classmethod
+    def from_record(cls, record: ChatMessageRecord) -> ChatHistoryItem:
+        return cls(
+            id=record.id,
+            role=record.role,
+            content=record.content,
+            created_at=record.created_at,
+        )
+
+
+class ChatHistoryOut(BaseModel):
+    messages: list[ChatHistoryItem] = Field(default_factory=list)
+
+
+class PrinterOut(BaseModel):
+    status: PrinterStatus
+    capabilities: PrinterCapabilities
+
+
+class PrintSubmitRequest(BaseModel):
+    session_id: str = "default"
+    file_ids: list[str] = Field(min_length=1)
+    options: PrintOptions
+    confirmation_token: str = Field(min_length=8)
+    idempotency_key: str | None = None
+
+
+class PrintJobOut(BaseModel):
+    id: str
+    file_ids: list[str]
+    backend: str
+    printer_name: str
+    status: str
+    error: str | None = None
+    created_at: datetime
+    submitted_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    @classmethod
+    def from_record(cls, record: PrintJobRecord) -> PrintJobOut:
+        return cls(
+            id=record.id,
+            file_ids=record.file_ids,
+            backend=record.backend,
+            printer_name=record.printer_name,
+            status=record.status.value,
+            error=record.error,
+            created_at=record.created_at,
+            submitted_at=record.submitted_at,
+            completed_at=record.completed_at,
+        )

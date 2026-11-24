@@ -1,0 +1,115 @@
+import type {
+  AgentReply,
+  ChatMessage,
+  FileItem,
+  PrintJob,
+  PrintOptions,
+  PrinterInfo,
+  SystemStatus,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function detailToText(detail: unknown): string {
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => (typeof item === 'object' && item && 'msg' in item ? String(item.msg) : String(item)))
+      .join('；');
+  }
+  return '请求失败，请稍后重试。';
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+  } catch {
+    throw new ApiError('连不上打印助手，请确认电脑上的服务还在运行。', 0);
+  }
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const payload = (await response.json()) as { detail?: unknown };
+      if (payload.detail !== undefined) {
+        message = detailToText(payload.detail);
+      }
+    } catch {
+      // 保留默认消息
+    }
+    throw new ApiError(message, response.status);
+  }
+  return (await response.json()) as T;
+}
+
+export interface PrintSubmitPayload {
+  session_id: string;
+  file_ids: string[];
+  options: PrintOptions;
+  confirmation_token: string;
+  idempotency_key?: string;
+}
+
+export const api = {
+  async listFiles(limit = 50): Promise<FileItem[]> {
+    const data = await request<{ files: FileItem[] }>(`/api/files?limit=${limit}`);
+    return data.files;
+  },
+
+  async systemStatus(): Promise<SystemStatus> {
+    return request<SystemStatus>('/api/system/status');
+  },
+
+  async printers(): Promise<PrinterInfo> {
+    return request<PrinterInfo>('/api/printers');
+  },
+
+  async chat(message: string, sessionId: string): Promise<AgentReply> {
+    return request<AgentReply>('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, session_id: sessionId }),
+    });
+  },
+
+  async chatHistory(sessionId: string): Promise<ChatMessage[]> {
+    const data = await request<{ messages: ChatMessage[] }>(
+      `/api/chat/history?session_id=${encodeURIComponent(sessionId)}`,
+    );
+    return data.messages;
+  },
+
+  async resetChat(sessionId: string): Promise<void> {
+    await request(`/api/chat/reset?session_id=${encodeURIComponent(sessionId)}`, { method: 'POST' });
+  },
+
+  async printJobs(limit = 50): Promise<PrintJob[]> {
+    return request<PrintJob[]>(`/api/print/jobs?limit=${limit}`);
+  },
+
+  async submitPrint(payload: PrintSubmitPayload): Promise<PrintJob> {
+    return request<PrintJob>('/api/print/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async cancelJob(jobId: string): Promise<PrintJob> {
+    return request<PrintJob>(`/api/print/jobs/${jobId}/cancel`, { method: 'POST' });
+  },
+};

@@ -1,0 +1,276 @@
+"""配置加载与校验。
+
+优先级：`DIDI_PRINT_CONFIG` 指定的 YAML > `backend/config.yaml` > `config.example.yaml`。
+少数运行参数可用环境变量覆盖。API 密钥不进入配置模型，也不落日志。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE_CONFIG = BACKEND_ROOT / "config.example.yaml"
+
+PathValue = Path | None
+
+
+def _expand_path(value: Any) -> Any:
+    if value is None or value == "":
+        return None
+    raw = str(value)
+    return Path(os.path.expandvars(os.path.expanduser(raw)))
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AppSection(_Section):
+    name: str = "didi-print"
+    host: str = "0.0.0.0"
+    port: int = Field(default=8080, ge=1, le=65535)
+    lan_only: bool = True
+    kiosk: bool = True
+    auto_fullscreen_on_new_file: bool = True
+    log_level: str = "INFO"
+
+
+class WechatSection(_Section):
+    auto_detect: bool = True
+    watch_dirs: list[Path] = Field(default_factory=list)
+    inbox_dir: PathValue = None
+    decode_dat_images: bool = True
+    stable_seconds: float = Field(default=3.0, ge=0, le=120)
+    ignore_globs: list[str] = Field(
+        default_factory=lambda: ["*.tmp", "*.db", "*.db-wal", "*.db-shm", "*.ini", "*.log"]
+    )
+
+    @field_validator("watch_dirs", mode="before")
+    @classmethod
+    def _expand_watch_dirs(cls, value: Any) -> list[Path]:
+        if value is None:
+            return []
+        return [p for p in (_expand_path(item) for item in value) if p is not None]
+
+    @field_validator("inbox_dir", mode="before")
+    @classmethod
+    def _expand_inbox_dir(cls, value: Any) -> PathValue:
+        return _expand_path(value)
+
+
+class PrintDefaults(_Section):
+    paper: str = "A4"
+    color: Literal["mono", "color"] = "mono"
+    duplex: Literal["simplex", "duplex"] = "simplex"
+    copies: int = Field(default=1, ge=1, le=999)
+    fit: Literal["fit", "actual"] = "fit"
+
+
+class PrintSection(_Section):
+    backend: Literal["mock", "windows"] = "mock"
+    printer_name: str = ""
+    mock_dir: Path = Path("./data/mock_printer")
+    sumatra_path: PathValue = None
+    queue_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+    max_pages_without_confirm: int = Field(default=20, ge=1)
+    defaults: PrintDefaults = Field(default_factory=PrintDefaults)
+
+    @field_validator("mock_dir", "sumatra_path", mode="before")
+    @classmethod
+    def _expand_paths(cls, value: Any) -> PathValue:
+        return _expand_path(value)
+
+
+class ImageSection(_Section):
+    target_dpi: int = Field(default=300, ge=72, le=600)
+    margin_mm: float = Field(default=10, ge=0, le=50)
+    max_long_edge_px: int = Field(default=3000, ge=600, le=10000)
+    enhance: bool = True
+    split_two_page: Literal["auto", "always", "never"] = "auto"
+    grayscale_for_mono: bool = True
+    max_parallel: int = Field(default=1, ge=1, le=4)
+
+
+class AgentSection(_Section):
+    enabled: bool = True
+    provider: Literal["deepseek"] = "deepseek"
+    base_url: str = "https://api.deepseek.com"
+    model: str = "deepseek-flash"
+    api_key_env: str = "DEEPSEEK_API_KEY"
+    web_search: bool = True
+    timeout_seconds: float = Field(default=30, gt=0, le=300)
+    require_confirmation: bool = True
+    fallback_rules: bool = True
+    max_history_messages: int = Field(default=20, ge=0, le=200)
+
+
+class ConverterSection(_Section):
+    backend: Literal["auto", "word-com", "libreoffice", "remote", "mock"] = "auto"
+    libreoffice_path: PathValue = None
+    timeout_seconds: int = Field(default=90, ge=5, le=600)
+    remote_url: str = ""
+
+    @field_validator("libreoffice_path", mode="before")
+    @classmethod
+    def _expand_libreoffice(cls, value: Any) -> PathValue:
+        return _expand_path(value)
+
+
+class ContentSection(_Section):
+    renderer: Literal["edge"] = "edge"
+    edge_path: PathValue = None
+    cache_max_mb: int = Field(default=50, ge=1, le=2048)
+    cache_days: int = Field(default=30, ge=1, le=3650)
+    poem_require_source: bool = True
+
+    @field_validator("edge_path", mode="before")
+    @classmethod
+    def _expand_edge(cls, value: Any) -> PathValue:
+        return _expand_path(value)
+
+
+class StorageSection(_Section):
+    data_dir: Path = Path("./data")
+    retention_days: int = Field(default=7, ge=1, le=3650)
+    max_file_mb: int = Field(default=100, ge=1, le=4096)
+
+    @field_validator("data_dir", mode="before")
+    @classmethod
+    def _expand_data_dir(cls, value: Any) -> Path:
+        expanded = _expand_path(value)
+        return expanded or Path("./data")
+
+
+class RemoteOpsSection(_Section):
+    tailscale: bool = False
+
+
+class Settings(BaseModel):
+    """应用完整配置。实例由 :func:`load_settings` 创建。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app: AppSection = Field(default_factory=AppSection)
+    wechat: WechatSection = Field(default_factory=WechatSection)
+    print: PrintSection = Field(default_factory=PrintSection)
+    image: ImageSection = Field(default_factory=ImageSection)
+    agent: AgentSection = Field(default_factory=AgentSection)
+    converter: ConverterSection = Field(default_factory=ConverterSection)
+    content: ContentSection = Field(default_factory=ContentSection)
+    storage: StorageSection = Field(default_factory=StorageSection)
+    remote_ops: RemoteOpsSection = Field(default_factory=RemoteOpsSection)
+
+    # 不参与序列化；只用于解析相对路径。
+    source_path: Path | None = Field(default=None, exclude=True)
+
+    @property
+    def config_dir(self) -> Path:
+        return self.source_path.parent if self.source_path else BACKEND_ROOT
+
+    def resolve_path(self, value: Path) -> Path:
+        """把配置中的相对路径解析到配置文件所在目录。"""
+        return value if value.is_absolute() else (self.config_dir / value).resolve()
+
+    @property
+    def data_path(self) -> Path:
+        return self.resolve_path(self.storage.data_dir)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_path / "didi-print.db"
+
+    @property
+    def workspace_path(self) -> Path:
+        return self.data_path / "workspace"
+
+    @property
+    def preview_path(self) -> Path:
+        return self.data_path / "previews"
+
+    @property
+    def cache_path(self) -> Path:
+        return self.data_path / "cache"
+
+    @property
+    def log_path(self) -> Path:
+        return self.data_path / "logs"
+
+    @property
+    def mock_printer_path(self) -> Path:
+        return self.resolve_path(self.print.mock_dir)
+
+    @property
+    def inbox_path(self) -> Path:
+        return self.resolve_path(self.wechat.inbox_dir or Path("./data/inbox"))
+
+
+def _apply_env_overrides(data: dict[str, Any]) -> None:
+    """只覆盖少量部署相关字段，避免把密钥等敏感信息写进配置。"""
+    app_data = data.setdefault("app", {})
+    if host := os.getenv("DIDI_PRINT_HOST"):
+        app_data["host"] = host
+    if port := os.getenv("DIDI_PRINT_PORT"):
+        app_data["port"] = int(port)
+    if level := os.getenv("DIDI_PRINT_LOG_LEVEL"):
+        app_data["log_level"] = level
+
+    storage_data = data.setdefault("storage", {})
+    if data_dir := os.getenv("DIDI_PRINT_DATA_DIR"):
+        storage_data["data_dir"] = data_dir
+
+    agent_data = data.setdefault("agent", {})
+    if base_url := os.getenv("DEEPSEEK_BASE_URL"):
+        agent_data["base_url"] = base_url
+    if model := os.getenv("DEEPSEEK_MODEL"):
+        agent_data["model"] = model
+
+
+def _find_config(path: Path | None) -> Path | None:
+    if path is not None:
+        candidate = Path(path)
+        if not candidate.is_file():
+            raise FileNotFoundError(f"配置文件不存在: {candidate}")
+        return candidate.resolve()
+
+    if env_path := os.getenv("DIDI_PRINT_CONFIG"):
+        candidate = Path(env_path)
+        if not candidate.is_file():
+            raise FileNotFoundError(f"DIDI_PRINT_CONFIG 指向的文件不存在: {candidate}")
+        return candidate.resolve()
+
+    preferred = BACKEND_ROOT / "config.yaml"
+    if preferred.is_file():
+        return preferred.resolve()
+    if EXAMPLE_CONFIG.is_file():
+        return EXAMPLE_CONFIG.resolve()
+    return None
+
+
+def load_settings(path: Path | str | None = None) -> Settings:
+    """读取并校验 YAML；缺少 config.yaml 时回退到示例配置。"""
+    source = _find_config(Path(path) if path is not None else None)
+    raw: dict[str, Any] = {}
+
+    if source is not None:
+        with source.open("r", encoding="utf-8") as fp:
+            loaded = yaml.safe_load(fp) or {}
+        if not isinstance(loaded, dict):
+            raise ValueError(f"配置文件顶层必须是映射: {source}")
+        raw = loaded
+        if source == EXAMPLE_CONFIG:
+            logger.warning("未找到 backend/config.yaml，正在使用 config.example.yaml")
+    else:
+        logger.warning("未找到任何配置文件，使用内置默认值")
+
+    _apply_env_overrides(raw)
+    settings = Settings.model_validate(raw)
+    settings.source_path = source
+    return settings

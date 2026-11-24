@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>{{ poem.title }} · 注音版</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 16mm 16mm;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      color: #111;
+      background: #fff;
+      font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .poem {
+      width: 100%;
+      break-inside: avoid;
+    }
+    .poem-title {
+      margin: 8mm 0 3mm;
+      text-align: center;
+      font-size: 30pt;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+    }
+    .poem-author {
+      margin: 0 0 10mm;
+      text-align: center;
+      font-size: 14pt;
+      letter-spacing: 0.08em;
+      color: #333;
+    }
+    .poem-body {
+      margin: 0 auto;
+      width: fit-content;
+      line-height: 2.25;
+      letter-spacing: 0.08em;
+    }
+    .poem-line {
+      margin: 0;
+      text-align: center;
+      break-inside: avoid;
+      white-space: pre-wrap;
+    }
+    .poem-line.empty {
+      height: 0.7em;
+    }
+    ruby {
+      ruby-align: center;
+    }
+    .pinyin-above ruby { ruby-position: over; }
+    .pinyin-below ruby { ruby-position: under; }
+    rt {
+      font-family: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+      font-size: {{ options.pinyin_size_pt }}pt;
+      font-weight: 400;
+      color: #222;
+      letter-spacing: 0;
+    }
+    rt.uncertain {
+      text-decoration: underline dotted #b36b00;
+      text-underline-offset: 1px;
+    }
+    .footnote {
+      margin-top: 12mm;
+      padding-top: 3mm;
+      border-top: 0.4pt solid #bbb;
+      font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      font-size: 9pt;
+      line-height: 1.6;
+      color: #555;
+      word-break: break-all;
+    }
+    .footnote p { margin: 1mm 0; }
+  </style>
+</head>
+<body class="pinyin-{{ options.pinyin_position.value }}">
+  <main class="poem">
+    <h1 class="poem-title">{{ poem.title }}</h1>
+    {% if poem.dynasty or poem.author %}
+    <p class="poem-author">{{ poem.dynasty }}{% if poem.dynasty and poem.author %} · {% endif %}{{ poem.author }}</p>
+    {% endif %}
+
+    <div class="poem-body" style="font-size: {{ options.font_size_pt }}pt;">
+      {% for line in annotated_lines %}
+        {% if line.text.strip() %}
+        <p class="poem-line">
+          {%- for c in line.chars -%}
+            {%- if c.pinyin -%}
+              <ruby>{{ c.char }}<rt{% if c.uncertain %} class="uncertain"{% endif %}>{{ c.pinyin }}</rt></ruby>
+            {%- else -%}
+              {{ c.char }}
+            {%- endif -%}
+          {%- endfor -%}
+        </p>
+        {% else %}
+        <p class="poem-line empty"></p>
+        {% endif %}
+      {% endfor %}
+    </div>
+
+    <div class="footnote">
+      {% if options.show_source %}
+      <p>来源：{{ poem.source_name or "联网检索" }}{% if poem.source_url %} · {{ poem.source_url }}{% endif %}</p>
+      {% endif %}
+      {% if poem.variant_note %}<p>版本提示：{{ poem.variant_note }}</p>{% endif %}
+      {% if warnings %}<p>{{ warnings | join("；") }}</p>{% endif %}
+    </div>
+  </main>
+</body>
+</html>

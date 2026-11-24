@@ -1,0 +1,34 @@
+{
+  "name": "didi-print",
+  "productName": "滴滴打印",
+  "version": "0.1.0",
+  "private": true,
+  "description": "家庭打印助手：微信文件自动发现、预览、确认打印与注音排版",
+  "main": "electron/dist/main.js",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n web,electron -c green,magenta \"npm:dev:web\" \"npm:dev:electron\"",
+    "dev:web": "npm --prefix frontend run dev",
+    "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && electron .",
+    "dev:backend": "cd backend && .venv\\Scripts\\python -m app",
+    "build": "npm run build:web && npm run build:electron",
+    "build:web": "npm --prefix frontend run build",
+    "build:electron": "tsc -p electron/tsconfig.json",
+    "build:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-backend.ps1",
+    "typecheck:electron": "tsc -p electron/tsconfig.json --noEmit",
+    "dist": "npm run build && npm run build:backend && electron-builder --win"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "concurrently": "^10.0.7",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.9.3",
+    "wait-on": "^9.5.1"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

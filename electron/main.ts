@@ -1,0 +1,239 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const isDev = !app.isPackaged;
+const backendPort = Number(process.env.DIDI_PRINT_PORT || 8080);
+const backendUrl = `http://127.0.0.1:${backendPort}`;
+const rendererDevUrl = process.env.ELECTRON_RENDERER_URL || 'http://127.0.0.1:5173';
+
+let backendProcess: ChildProcess | null = null;
+let mainWindow: BrowserWindow | null = null;
+let quitting = false;
+
+function repoRoot(): string {
+  return path.resolve(__dirname, '..', '..');
+}
+
+function resolveBackendCommand(): { command: string; args: string[]; cwd: string } | null {
+  if (process.env.DIDI_PRINT_SKIP_BACKEND === '1') {
+    return null;
+  }
+  if (process.env.DIDI_PRINT_BACKEND_EXE) {
+    const command = process.env.DIDI_PRINT_BACKEND_EXE;
+    return { command, args: [], cwd: path.dirname(command) };
+  }
+  if (app.isPackaged) {
+    const command = path.join(process.resourcesPath, 'backend', 'didi-print-backend.exe');
+    return { command, args: [], cwd: path.dirname(command) };
+  }
+  const command = path.join(repoRoot(), 'backend', '.venv', 'Scripts', 'python.exe');
+  return { command, args: ['-m', 'app'], cwd: path.join(repoRoot(), 'backend') };
+}
+
+function startBackend(): void {
+  const target = resolveBackendCommand();
+  if (target === null) {
+    console.log('[didi] 跳过后端启动（DIDI_PRINT_SKIP_BACKEND=1）');
+    return;
+  }
+  if (!fs.existsSync(target.command)) {
+    dialog.showErrorBox(
+      '找不到后端程序',
+      `请先创建 backend/.venv 并安装依赖，或设置 DIDI_PRINT_BACKEND_EXE。\n\n${target.command}`,
+    );
+    return;
+  }
+
+  const dataDir =
+    process.env.DIDI_PRINT_DATA_DIR ||
+    (app.isPackaged ? path.join(app.getPath('userData'), 'data') : undefined);
+
+  console.log(`[didi] 启动后端: ${target.command}`);
+  backendProcess = spawn(target.command, target.args, {
+    cwd: target.cwd,
+    env: {
+      ...process.env,
+      DIDI_PRINT_PORT: String(backendPort),
+      ...(dataDir ? { DIDI_PRINT_DATA_DIR: dataDir } : {}),
+      PYTHONUTF8: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  backendProcess.stdout?.on('data', (chunk: Buffer) => {
+    process.stdout.write(`[backend] ${chunk.toString()}`);
+  });
+  backendProcess.stderr?.on('data', (chunk: Buffer) => {
+    process.stderr.write(`[backend] ${chunk.toString()}`);
+  });
+  backendProcess.on('exit', (code, signal) => {
+    console.log(`[didi] 后端退出 code=${code} signal=${signal}`);
+    backendProcess = null;
+    if (!quitting) {
+      dialog.showErrorBox(
+        '打印助手已停止',
+        '后台服务意外退出。请重新打开“滴滴打印”；如果反复出现，请查看日志。',
+      );
+    }
+  });
+}
+
+function stopBackend(): void {
+  quitting = true;
+  if (!backendProcess || backendProcess.pid === undefined) {
+    return;
+  }
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(backendProcess.pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+  } else {
+    backendProcess.kill('SIGTERM');
+  }
+  backendProcess = null;
+}
+
+function checkHealth(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const request = http.get(`${backendUrl}/healthz`, { timeout: 1500 }, (response) => {
+      response.resume();
+      resolve(response.statusCode !== undefined && response.statusCode < 500);
+    });
+    request.on('timeout', () => {
+      request.destroy();
+      resolve(false);
+    });
+    request.on('error', () => resolve(false));
+  });
+}
+
+async function waitForHealth(timeoutMs = 60_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await checkHealth()) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+  return false;
+}
+
+function loadErrorPage(window: BrowserWindow, title: string, detail: string): void {
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  <title>${title}</title>
+  <style>body{font-family:"Microsoft YaHei",sans-serif;background:#eaf2fc;color:#123;display:flex;
+  align-items:center;justify-content:center;height:100vh;margin:0}main{background:#fff;border-radius:20px;
+  padding:36px 44px;box-shadow:0 12px 40px rgba(20,70,140,.12);max-width:640px}
+  h1{font-size:28px;margin:0 0 12px}p{line-height:1.8;color:#456}</style></head>
+  <body><main><h1>${title}</h1><p>${detail}</p></main></body></html>`;
+  const encoded = encodeURIComponent(html);
+  void window.loadURL(`data:text/html;charset=utf-8,${encoded}`);
+}
+
+async function createWindow(backendReady: boolean): Promise<void> {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#eaf2fc',
+    autoHideMenuBar: true,
+    title: '滴滴打印',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+    if (process.env.DIDI_PRINT_KIOSK === '1') {
+      mainWindow?.setKiosk(true);
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  if (!backendReady) {
+    loadErrorPage(
+      mainWindow,
+      '打印助手没有启动',
+      '后台服务未能在 60 秒内就绪。请检查是否已安装 Python 依赖，或查看命令行窗口中的错误信息。',
+    );
+    return;
+  }
+
+  if (isDev) {
+    await mainWindow.loadURL(rendererDevUrl);
+    if (process.env.DIDI_PRINT_DEVTOOLS === '1') {
+      mainWindow.webContents.openDevTools({ mode: 'detach' });
+    }
+  } else {
+    await mainWindow.loadURL(`${backendUrl}/`);
+  }
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.handle('app:get-runtime', () => ({
+    version: app.getVersion(),
+    backendUrl,
+    isDev,
+    backendManaged: backendProcess !== null,
+  }));
+
+  ipcMain.handle('app:quit', () => {
+    app.quit();
+  });
+
+  app.whenReady().then(async () => {
+    startBackend();
+    const backendReady = await waitForHealth();
+    await createWindow(backendReady);
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createWindow(true);
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+
+  app.on('before-quit', () => {
+    stopBackend();
+  });
+}
