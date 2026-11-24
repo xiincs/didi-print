@@ -39,6 +39,7 @@ def test_render_preview_and_print(settings) -> None:
         preview = client.get(data["preview_url"])
         assert preview.status_code == 200
         assert preview.content[:5] == b"%PDF-"
+        assert preview.headers["content-disposition"].startswith("inline")
 
         printed = client.post(
             f"/api/content/renders/{data['render_id']}/print",

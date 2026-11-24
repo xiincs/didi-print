@@ -151,6 +151,8 @@ def preview_pdf(render_id: str, runtime: RuntimeDep) -> FileResponse:
         _render_path(runtime, render_id),
         media_type="application/pdf",
         filename="preview.pdf",
+        # iframe/内置预览需要 inline；attachment 会触发“另存为”下载窗口。
+        content_disposition_type="inline",
     )
 
 
