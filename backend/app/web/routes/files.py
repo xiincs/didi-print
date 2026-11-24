@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import shutil
 import threading
+import uuid
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.docpipe.base import ConverterError
 from app.docpipe.pdf import PdfAnalysisError
 from app.imagepipe.enhance import open_image
+from app.ingest.service import IngestError, safe_filename
 from app.renderer.preview import PreviewError, make_thumbnail
 from app.storage.models import FileKind, FileRecord
 from app.web.deps import RuntimeDep
@@ -37,6 +41,46 @@ def list_files(
             sessions = accepted
     records = runtime.file_repo.list_recent(limit=limit, image_sessions=sessions)
     return FileListOut(files=[FileOut.from_record(record) for record in records])
+
+
+_UPLOAD_CHUNK = 1024 * 1024
+
+
+@router.post("/upload", response_model=FileOut)
+async def upload_file(
+    runtime: RuntimeDep, file: Annotated[UploadFile, File()]
+) -> FileOut:
+    """接收“浏览本机文件”选中的文件；只在本机处理，不上传云端。"""
+    max_mb = runtime.settings.storage.max_file_mb
+    max_bytes = max_mb * 1024 * 1024
+    temp_dir = runtime.settings.cache_path / "uploads" / uuid.uuid4().hex
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    target = temp_dir / safe_filename(file.filename or "本机文件")
+
+    size = 0
+    try:
+        with target.open("wb") as handle:
+            while chunk := await file.read(_UPLOAD_CHUNK):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"文件太大，最多支持 {max_mb} MB。",
+                    )
+                handle.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=422, detail="这个文件是空的。")
+        try:
+            result = await run_in_threadpool(
+                runtime.ingest_service.ingest, target, origin="upload"
+            )
+        except IngestError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        await file.close()
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    return FileOut.from_record(result.record)
 
 
 @router.get("/{file_id}", response_model=FileOut)

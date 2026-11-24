@@ -38,6 +38,23 @@ function detailToText(detail: unknown): string {
   return '请求失败，请稍后重试。';
 }
 
+async function responseError(response: Response): Promise<ApiError> {
+  let message = `请求失败（${response.status}）`;
+  try {
+    const payload = (await response.json()) as { detail?: unknown };
+    if (payload.detail !== undefined) {
+      message = detailToText(payload.detail);
+    }
+  } catch {
+    // 保留默认消息
+  }
+  return new ApiError(message, response.status);
+}
+
+function offlineError(): ApiError {
+  return new ApiError('连不上打印助手，请确认电脑上的服务还在运行。', 0);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -49,19 +66,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     });
   } catch {
-    throw new ApiError('连不上打印助手，请确认电脑上的服务还在运行。', 0);
+    throw offlineError();
   }
   if (!response.ok) {
-    let message = `请求失败（${response.status}）`;
-    try {
-      const payload = (await response.json()) as { detail?: unknown };
-      if (payload.detail !== undefined) {
-        message = detailToText(payload.detail);
-      }
-    } catch {
-      // 保留默认消息
-    }
-    throw new ApiError(message, response.status);
+    throw await responseError(response);
   }
   return (await response.json()) as T;
 }
@@ -82,6 +90,21 @@ export const api = {
     }
     const data = await request<{ files: FileItem[] }>(`/api/files?${params.toString()}`);
     return data.files;
+  },
+
+  async uploadFile(file: File): Promise<FileItem> {
+    const form = new FormData();
+    form.append('file', file);
+    let response: Response;
+    try {
+      response = await fetch('/api/files/upload', { method: 'POST', body: form });
+    } catch {
+      throw offlineError();
+    }
+    if (!response.ok) {
+      throw await responseError(response);
+    }
+    return (await response.json()) as FileItem;
   },
 
   async wechatSessions(): Promise<WechatSessions> {

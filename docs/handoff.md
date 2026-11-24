@@ -135,6 +135,7 @@ Remove-Item -Recurse -Force backend\data
 | FastAPI 应用、`/healthz`、`/docs`、SPA 静态托管 | 可用 | `backend/app/web/app.py` |
 | 文件列表、缩略图（PDF/图片） | 可用 | `backend/app/web/routes/files.py` |
 | 微信图片接收名单（按会话过滤） | 可用；首页/设置页/Agent 视图一致 | `web/routes/wechat.py`、`storage/repository.py`、`SettingsView.vue` |
+| 首页选择本机文件 + 专用打印弹窗 | 可用；系统对话框上传、预览、份数/方向/页码后直接打印 | `web/routes/files.py` 的 `/upload`、`LocalFilePrintModal.vue` |
 | 聊天 API + 历史 + WebSocket `/ws/events` | 可用 | `web/routes/chat.py`、`web/ws.py` |
 | PydanticAI Agent（DeepSeek `deepseek-flash`）与 7 个工具 | 可构造；未做真实模型调用 | `backend/app/agent/` |
 | 规则兜底 + 确认令牌状态机 | 可用，23 个测试覆盖 | `agent/rules.py`、`agent/state.py`、`agent/service.py` |
@@ -174,7 +175,7 @@ Remove-Item -Recurse -Force backend\data
 cd E:\Projects202611\didi-print\backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：54 passed（当前基线；后续增加测试数量会变化）
+# 期望：56 passed（当前基线；后续增加测试数量会变化）
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -273,6 +274,7 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 对话历史在 `/api/chat/history` 和页面刷新后仍存在
 - [ ] `/api/files/{id}/thumbnail`：PDF/图片 200；Word 409 且提示转换后可见
 - [ ] 设置页「接收来源」勾选一个会话并保存后，`GET /api/files` 只返回该会话图片和文档；首页横幅显示折叠张数；`include_all_images=true` 恢复全部；聊天“打印最新”与页面列表一致
+- [ ] 首页“浏览更多文件…”能打开系统文件对话框；选本机 PDF/图片后弹窗预览正常并可直接打印；不支持的类型给出中文提示
 - [ ] 打印记录页能看到 `mock-print-demo.py` 生成的 submitted/failed 任务
 - [ ] `/api/printers` 的 Mock 状态随 `printer_state.json` 变化
 - [ ] WebSocket `/ws/events` 能收到 hello/ping；文件由 watcher 入库时收到 `file.ingested`

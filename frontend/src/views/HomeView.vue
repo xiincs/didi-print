@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { api } from '../api/client';
 import AppIcon from '../components/AppIcon.vue';
 import FileCard from '../components/FileCard.vue';
 import FilePreview from '../components/FilePreview.vue';
 import ImageCollectionCard from '../components/ImageCollectionCard.vue';
 import ImageCollectionModal from '../components/ImageCollectionModal.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
+import LocalFilePrintModal from '../components/LocalFilePrintModal.vue';
 import PrintOptionsPanel from '../components/PrintOptionsPanel.vue';
 import { useAppStore } from '../stores/app';
 import type { FileItem, PrintOptions } from '../types';
@@ -213,6 +215,62 @@ async function toggleCollectionAccept(accepted: boolean): Promise<void> {
   }
 }
 
+const LOCAL_FILE_ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.heic,.heif,.webp';
+const localFileInput = ref<HTMLInputElement | null>(null);
+const localFile = ref<FileItem | null>(null);
+const uploading = ref(false);
+const localOpen = computed(() => localFile.value !== null);
+
+function browseLocalFile(): void {
+  if (uploading.value) {
+    return;
+  }
+  localFileInput.value?.click();
+}
+
+async function onLocalFilePicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) {
+    return;
+  }
+  uploading.value = true;
+  try {
+    const item = await api.uploadFile(file);
+    localFile.value = item;
+    void store.loadFiles();
+  } catch (error) {
+    showToast(
+      error instanceof Error ? error.message : '这个文件暂时打不开',
+      'error',
+    );
+  } finally {
+    uploading.value = false;
+  }
+}
+
+function closeLocalFile(): void {
+  localFile.value = null;
+}
+
+async function printLocalFile(printOptions: PrintOptions): Promise<void> {
+  const target = localFile.value;
+  if (!target || busy.value) {
+    return;
+  }
+  const options: PrintOptions = {
+    ...printOptions,
+    paper: 'A4',
+    page_range: printOptions.page_range?.trim() || null,
+  };
+  const error = await store.printFiles([target.id], options);
+  if (!error) {
+    localFile.value = null;
+  }
+  showToast(error ?? '已开始打印', error ? 'error' : 'success');
+}
+
 async function printCollection(ids: string[]): Promise<void> {
   if (!ids.length || busy.value) {
     return;
@@ -307,9 +365,17 @@ async function printCollection(ids: string[]): Promise<void> {
           <p>{{ search ? '没有找到匹配的文件' : '还没有收到文件，把作业发到微信或放进打印收件箱吧' }}</p>
         </div>
 
-        <button type="button" class="browse-note" @click="store.loadFiles()">
-          <AppIcon name="folder" :size="15" />
-          找不到想要的文件？点击浏览更多文件…
+        <input
+          ref="localFileInput"
+          class="hidden-file"
+          type="file"
+          :accept="LOCAL_FILE_ACCEPT"
+          @change="onLocalFilePicked"
+        />
+        <button type="button" class="browse-note" :disabled="uploading" @click="browseLocalFile">
+          <LoadingSpinner v-if="uploading" :size="13" label="正在读取文件" />
+          <AppIcon v-else name="folder" :size="15" />
+          {{ uploading ? '正在读取文件…' : '找不到想要的文件？点击浏览更多文件…' }}
         </button>
       </div>
 
@@ -346,6 +412,14 @@ async function printCollection(ids: string[]): Promise<void> {
       @close="closeCollection"
       @print="printCollection"
       @toggle-accept="toggleCollectionAccept"
+    />
+
+    <LocalFilePrintModal
+      :open="localOpen"
+      :file="localFile"
+      :busy="busy"
+      @close="closeLocalFile"
+      @print="printLocalFile"
     />
 
     <Transition name="toast">
@@ -631,6 +705,15 @@ async function printCollection(ids: string[]): Promise<void> {
 
 .browse-note:hover {
   color: #2f7cf6;
+}
+
+.browse-note:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.hidden-file {
+  display: none;
 }
 
 .action-card {
