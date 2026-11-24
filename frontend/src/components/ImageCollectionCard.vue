@@ -1,0 +1,153 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import type { FileItem } from '../types';
+import { formatTime } from '../utils/format';
+import AppIcon from './AppIcon.vue';
+
+const props = defineProps<{ images: FileItem[] }>();
+const emit = defineEmits<{ open: [] }>();
+
+const count = computed(() => props.images.length);
+const preview = computed(() => [...props.images].slice(-3).reverse());
+const timeText = computed(() => {
+  if (!props.images.length) {
+    return '—';
+  }
+  const first = formatTime(props.images[0].received_at);
+  const last = formatTime(props.images[props.images.length - 1].received_at);
+  return first === last ? first : `${first}–${last}`;
+});
+
+function stackStyle(index: number): Record<string, string> {
+  return {
+    transform: `translate(${index * 6}px, ${index * 5}px) rotate(${index * 2.5 - 2}deg)`,
+    zIndex: String(10 - index),
+  };
+}
+
+function hideImage(event: Event): void {
+  const image = event.target as HTMLImageElement;
+  image.style.visibility = 'hidden';
+}
+</script>
+
+<template>
+  <button type="button" class="collection-card" @click="emit('open')">
+    <span class="stack">
+      <img
+        v-for="(image, index) in preview"
+        :key="image.id"
+        :src="image.thumbnail_url"
+        :alt="image.name"
+        class="stack-image"
+        :style="stackStyle(index)"
+        loading="lazy"
+        @error="hideImage"
+      />
+      <span v-if="!preview.length" class="stack-empty">
+        <AppIcon name="image" :size="30" />
+      </span>
+      <span class="count-badge">{{ count }} 张</span>
+    </span>
+    <span class="name">图片集</span>
+    <span class="meta">{{ count }} 张 · {{ timeText }}</span>
+  </button>
+</template>
+
+<style scoped>
+.collection-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
+  padding: 8px 8px 9px;
+  border: 1.5px solid #e6eef9;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.18s ease, filter 0.15s ease;
+}
+
+.collection-card:hover {
+  border-color: #b9d6fb;
+}
+
+.stack {
+  position: relative;
+  flex: 1;
+  min-height: 70px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: linear-gradient(135deg, #f3f8ff, #e8f1fb);
+}
+
+.stack-image {
+  position: absolute;
+  inset: 8% 14% 8% 14%;
+  width: 72%;
+  height: 84%;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: #fff;
+  box-shadow: 0 2px 7px rgba(25, 70, 130, 0.16);
+}
+
+.stack-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #8aa0b5;
+}
+
+.count-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 20;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(20, 70, 140, 0.76);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.name {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1b3550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: 11px;
+  color: #8aa2ba;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .collection-card {
+    height: auto;
+  }
+
+  .stack {
+    flex: none;
+    height: 88px;
+  }
+}
+</style>

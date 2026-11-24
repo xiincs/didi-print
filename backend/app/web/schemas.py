@@ -20,9 +20,12 @@ class FileOut(BaseModel):
     received_at: datetime
     status: str
     thumbnail_url: str
+    # 微信图片的会话哈希（opaque），用于前端把同一会话的连续图片归组。
+    group_key: str | None = None
 
     @classmethod
     def from_record(cls, record: FileRecord) -> FileOut:
+        session = record.meta.get("wechat_session")
         return cls(
             id=record.id,
             name=record.display_name,
@@ -32,6 +35,7 @@ class FileOut(BaseModel):
             received_at=record.discovered_at,
             status=record.status.value,
             thumbnail_url=f"/api/files/{record.id}/thumbnail",
+            group_key=session if isinstance(session, str) and session else None,
         )
 
 

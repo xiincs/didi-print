@@ -12,6 +12,7 @@ export interface FileItem {
   received_at: string;
   status: string;
   thumbnail_url: string;
+  group_key?: string | null;
 }
 
 export interface PrintOptions {

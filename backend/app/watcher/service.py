@@ -234,13 +234,22 @@ class WatchService:
             temp_dir.mkdir(parents=True, exist_ok=True)
             temp = temp_dir / decoded.name
             temp.write_bytes(decoded.data)
+            session = ""
+            if (
+                len(path.parents) > 3
+                and path.parents[3].name.lower() == "attach"
+            ):
+                session = path.parents[2].name
             try:
                 result = self.ingest.ingest(
                     temp,
                     origin="wechat_image",
                     discovered_at=datetime.fromtimestamp(decoded.mtime, tz=UTC),
                     source_path=path,
-                    meta={"wechat_group": path.stem},
+                    meta={
+                        "wechat_group": path.stem,
+                        "wechat_session": session,
+                    },
                 )
                 if self.on_ingested is not None:
                     self.on_ingested(result)

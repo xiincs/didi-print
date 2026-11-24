@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import FileCard from '../components/FileCard.vue';
 import FilePreview from '../components/FilePreview.vue';
+import ImageCollectionCard from '../components/ImageCollectionCard.vue';
+import ImageCollectionModal from '../components/ImageCollectionModal.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
 import PrintOptionsPanel from '../components/PrintOptionsPanel.vue';
 import { useAppStore } from '../stores/app';
@@ -48,6 +50,95 @@ const filteredFiles = computed<FileItem[]>(() => {
   });
 });
 
+// 同一会话内，连续收到的图片在 2 分钟窗口内归为一组。
+const IMAGE_GROUP_WINDOW_MS = 2 * 60 * 1000;
+
+type GridEntry =
+  | { type: 'file'; key: string; time: number; file: FileItem }
+  | { type: 'collection'; key: string; time: number; images: FileItem[] };
+
+function timeValue(file: FileItem): number {
+  const value = Date.parse(file.received_at);
+  return Number.isNaN(value) ? 0 : value;
+}
+
+function splitImageGroups(images: FileItem[]): FileItem[][] {
+  const buckets = new Map<string, FileItem[]>();
+  const keyless: FileItem[] = [];
+  for (const image of images) {
+    if (image.group_key) {
+      const bucket = buckets.get(image.group_key);
+      if (bucket) {
+        bucket.push(image);
+      } else {
+        buckets.set(image.group_key, [image]);
+      }
+    } else {
+      keyless.push(image);
+    }
+  }
+
+  const groups: FileItem[][] = [];
+  const collect = (bucket: FileItem[]): void => {
+    const sorted = [...bucket].sort((a, b) => timeValue(a) - timeValue(b));
+    let current: FileItem[] = [];
+    let anchor = 0;
+    for (const image of sorted) {
+      const time = timeValue(image);
+      if (!current.length) {
+        current = [image];
+        anchor = time;
+        continue;
+      }
+      if (time - anchor <= IMAGE_GROUP_WINDOW_MS) {
+        current.push(image);
+      } else {
+        groups.push(current);
+        current = [image];
+        anchor = time;
+      }
+    }
+    if (current.length) {
+      groups.push(current);
+    }
+  };
+
+  for (const bucket of buckets.values()) {
+    collect(bucket);
+  }
+  collect(keyless);
+  return groups;
+}
+
+const gridEntries = computed<GridEntry[]>(() => {
+  const entries: GridEntry[] = [];
+  const images: FileItem[] = [];
+  for (const file of filteredFiles.value) {
+    if (file.kind === 'image') {
+      images.push(file);
+    } else {
+      entries.push({ type: 'file', key: file.id, time: timeValue(file), file });
+    }
+  }
+
+  for (const imagesInGroup of splitImageGroups(images)) {
+    if (imagesInGroup.length >= 2) {
+      entries.push({
+        type: 'collection',
+        key: `collection:${imagesInGroup[0].id}`,
+        time: timeValue(imagesInGroup[imagesInGroup.length - 1]),
+        images: imagesInGroup,
+      });
+    } else {
+      const file = imagesInGroup[0];
+      entries.push({ type: 'file', key: file.id, time: timeValue(file), file });
+    }
+  }
+
+  entries.sort((a, b) => b.time - a.time || a.key.localeCompare(b.key));
+  return entries;
+});
+
 const selected = computed(() => store.selectedFile);
 const ready = computed(() => Boolean(selected.value));
 const busy = computed(() => store.loading);
@@ -83,6 +174,33 @@ async function primaryAction(): Promise<void> {
     page_range: options.value.page_range?.trim() || null,
   };
   const error = await store.printFiles([target.id], printOptions);
+  showToast(error ?? '已开始打印', error ? 'error' : 'success');
+}
+
+const collectionImages = ref<FileItem[]>([]);
+const collectionOpen = computed(() => collectionImages.value.length > 0);
+
+function openCollection(images: FileItem[]): void {
+  collectionImages.value = [...images];
+}
+
+function closeCollection(): void {
+  collectionImages.value = [];
+}
+
+async function printCollection(ids: string[]): Promise<void> {
+  if (!ids.length || busy.value) {
+    return;
+  }
+  const printOptions: PrintOptions = {
+    ...options.value,
+    paper: 'A4',
+    page_range: null,
+  };
+  const error = await store.printFiles(ids, printOptions);
+  if (!error) {
+    closeCollection();
+  }
   showToast(error ?? '已开始打印', error ? 'error' : 'success');
 }
 </script>
@@ -126,9 +244,20 @@ async function primaryAction(): Promise<void> {
           <LoadingSpinner :size="30" label="正在读取文件" />
           <p>正在读取文件…</p>
         </div>
-        <div v-else-if="filteredFiles.length" class="file-grid">
-          <FileCard v-for="file in filteredFiles" :key="file.id" :file="file" :selected="file.id === selected?.id"
-            @select="store.selectFile" />
+        <div v-else-if="gridEntries.length" class="file-grid">
+          <template v-for="entry in gridEntries" :key="entry.key">
+            <ImageCollectionCard
+              v-if="entry.type === 'collection'"
+              :images="entry.images"
+              @open="openCollection(entry.images)"
+            />
+            <FileCard
+              v-else
+              :file="entry.file"
+              :selected="entry.file.id === selected?.id"
+              @select="store.selectFile"
+            />
+          </template>
         </div>
         <div v-else class="empty-state">
           <AppIcon name="file" :size="40" />
@@ -165,6 +294,14 @@ async function primaryAction(): Promise<void> {
         </button>
       </aside>
     </section>
+
+    <ImageCollectionModal
+      :open="collectionOpen"
+      :images="collectionImages"
+      :busy="busy"
+      @close="closeCollection"
+      @print="printCollection"
+    />
 
     <Transition name="toast">
       <div v-if="toast" class="toast" :class="toast.tone" role="status" aria-live="polite">
