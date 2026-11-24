@@ -11,6 +11,15 @@ function changeCopies(delta: number): void {
 function setOrientation(value: 'portrait' | 'landscape'): void {
   options.value = { ...options.value, orientation: value };
 }
+
+function setPageRange(raw: string): void {
+  // 只保留页码、范围分隔符；留空表示全部页。
+  const cleaned = raw.replace(/[^\d,，、\-\s]/g, '');
+  options.value = {
+    ...options.value,
+    page_range: cleaned.trim() ? cleaned : null,
+  };
+}
 </script>
 
 <template>
@@ -31,11 +40,13 @@ function setOrientation(value: 'portrait' | 'landscape'): void {
       </label>
 
       <label class="field">
-        <span>纸张大小</span>
-        <select v-model="options.paper">
-          <option value="A4">A4</option>
-          <option value="A5">A5</option>
-        </select>
+        <span>页码选择</span>
+        <input
+          type="text"
+          :value="options.page_range ?? ''"
+          placeholder="留空=全部，如 1-3,5"
+          @input="setPageRange(($event.target as HTMLInputElement).value)"
+        />
       </label>
 
       <div class="field">
@@ -123,7 +134,8 @@ function setOrientation(value: 'portrait' | 'landscape'): void {
   color: #7089a3;
 }
 
-.field select {
+.field select,
+.field input {
   height: 40px;
   border: 1.5px solid #e0ebf7;
   border-radius: 7px;
@@ -133,9 +145,11 @@ function setOrientation(value: 'portrait' | 'landscape'): void {
   font-size: 13px;
   outline: none;
   width: 100%;
+  box-sizing: border-box;
 }
 
-.field select:focus {
+.field select:focus,
+.field input:focus {
   border-color: #9fc8fb;
 }
 

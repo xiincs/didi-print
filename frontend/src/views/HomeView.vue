@@ -77,7 +77,12 @@ async function primaryAction(): Promise<void> {
   if (!target || busy.value) {
     return;
   }
-  const error = await store.printFiles([target.id], { ...options.value });
+  const printOptions: PrintOptions = {
+    ...options.value,
+    paper: 'A4',
+    page_range: options.value.page_range?.trim() || null,
+  };
+  const error = await store.printFiles([target.id], printOptions);
   showToast(error ?? '已开始打印', error ? 'error' : 'success');
 }
 </script>
