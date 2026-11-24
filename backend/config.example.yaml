@@ -63,7 +63,8 @@ agent:
   model: "deepseek-flash"
   api_key_env: "DEEPSEEK_API_KEY"
   web_search: true            # 待实测：DeepSeek 原生联网搜索参数/返回结构
-  timeout_seconds: 30
+  timeout_seconds: 30         # 普通对话（打印/取消/状态）超时
+  custom_timeout_seconds: 180 # 定制打印生成超时；长篇内容需要更久（上限 600）
   require_confirmation: true
   fallback_rules: true        # LLM 不可用时仍支持"打印/取消/状态"
 

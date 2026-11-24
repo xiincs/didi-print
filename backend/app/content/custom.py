@@ -137,7 +137,7 @@ class CustomContentAgent:
             agent = self._agent_or_build()
             result = await asyncio.wait_for(
                 agent.run(prompt),
-                timeout=self.settings.agent.timeout_seconds,
+                timeout=self.settings.agent.custom_timeout_seconds,
             )
         except CustomContentError:
             raise

@@ -112,6 +112,8 @@ class AgentSection(_Section):
     api_key_env: str = "DEEPSEEK_API_KEY"
     web_search: bool = True
     timeout_seconds: float = Field(default=30, gt=0, le=300)
+    # 定制打印可能生成整页长文档（含联网搜索），单独放宽超时。
+    custom_timeout_seconds: float = Field(default=180, gt=0, le=600)
     require_confirmation: bool = True
     fallback_rules: bool = True
     max_history_messages: int = Field(default=20, ge=0, le=200)
