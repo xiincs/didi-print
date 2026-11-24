@@ -45,6 +45,7 @@ const clock = computed(() =>
 
 <template>
   <footer class="status-bar">
+    <span class="copyright">©2026 吕明新开发</span>
     <span class="spacer"></span>
     <span class="status-item printer">
       <span class="dot" :class="tone"></span>
@@ -74,6 +75,10 @@ const clock = computed(() =>
   color: #6e87a0;
   font-size: 12px;
   overflow: hidden;
+}
+
+.copyright {
+  white-space: nowrap;
 }
 
 .status-item {
@@ -122,6 +127,7 @@ const clock = computed(() =>
     font-size: 11.5px;
   }
 
+  .copyright,
   .clock {
     display: none;
   }
