@@ -11,20 +11,27 @@ onMounted(() => {
 });
 
 const status = computed(() => store.system);
-const isDesktop = Boolean(window.didiDesktop);
 const capabilities = computed(() => store.system?.printer_capabilities ?? store.printer?.capabilities);
 const capabilityText = computed(() => {
   const caps = capabilities.value;
-  if (!caps) {
-    return '读取中…';
+  if (!caps || caps.source === 'unknown') {
+    return '—';
   }
-  if (caps.source === 'unknown') {
-    return '驱动暂不支持能力探测';
+  const parts: string[] = [];
+  if (caps.supports_color === true) {
+    parts.push('彩色');
+  } else if (caps.supports_color === false) {
+    parts.push('仅黑白');
   }
-  const color = caps.supports_color === null ? '未知' : caps.supports_color ? '支持彩色' : '仅黑白';
-  const duplex =
-    caps.supports_duplex === null ? '双面未知' : caps.supports_duplex ? '支持自动双面' : '仅单面';
-  return `${color} · ${duplex} · ${caps.papers.join('/')}`;
+  if (caps.supports_duplex === true) {
+    parts.push('自动双面');
+  } else if (caps.supports_duplex === false) {
+    parts.push('单面');
+  }
+  if (caps.papers.length > 0) {
+    parts.push(caps.papers.join('/'));
+  }
+  return parts.length > 0 ? parts.join(' · ') : '—';
 });
 </script>
 
@@ -34,11 +41,10 @@ const capabilityText = computed(() => {
       <div>
         <p class="eyebrow">设置与状态</p>
         <h1>这台打印助手</h1>
-        <p class="sub">这里显示当前运行状态。修改配置请编辑 backend/config.yaml 后重启服务。</p>
       </div>
       <button type="button" class="ghost-button" @click="store.refreshStatus()">
         <AppIcon name="settings" :size="18" />
-        刷新状态
+        刷新
       </button>
     </header>
 
@@ -67,40 +73,24 @@ const capabilityText = computed(() => {
             <dt>能力</dt>
             <dd>{{ capabilityText }}</dd>
           </div>
-          <div>
-            <dt>打印后端</dt>
-            <dd>{{ status?.printer.backend === 'mock' ? '模拟打印（开发）' : 'Windows 打印' }}</dd>
-          </div>
         </dl>
-        <p v-if="status?.printer.message" class="note">{{ status.printer.message }}</p>
       </article>
 
       <article class="card">
         <div class="card-title">
           <AppIcon name="spark" :size="20" />
-          <h2>对话与联网</h2>
+          <h2>智能助手</h2>
         </div>
         <dl>
           <div>
-            <dt>模型</dt>
-            <dd>{{ status?.agent.model || 'deepseek-flash' }}</dd>
-          </div>
-          <div>
-            <dt>联网理解</dt>
-            <dd>{{ status?.agent.llm_ready ? '已启用' : '仅规则指令' }}</dd>
-          </div>
-          <div>
-            <dt>API Key</dt>
-            <dd>{{ status?.agent.api_key_present ? '已配置（本机）' : '未配置' }}</dd>
+            <dt>状态</dt>
+            <dd>{{ status?.agent.llm_ready ? '已启用' : '仅本地指令' }}</dd>
           </div>
           <div>
             <dt>古诗搜索</dt>
-            <dd>{{ status?.agent.llm_ready ? '可用' : '需要 DeepSeek 密钥' }}</dd>
+            <dd>{{ status?.agent.llm_ready ? '可用' : '不可用' }}</dd>
           </div>
         </dl>
-        <p class="note">
-          作业文件不会上传云端；古诗请求只发送标题等必要文本。未配置密钥时，“打印”“取消”“状态”等按钮和指令仍然可用。
-        </p>
       </article>
 
       <article class="card">
@@ -119,44 +109,30 @@ const capabilityText = computed(() => {
           </div>
           <div>
             <dt>后台监听</dt>
-            <dd>{{ status?.watcher_running ? '运行中' : '未启动（骨架阶段）' }}</dd>
+            <dd>{{ status?.watcher_running ? '运行中' : '未运行' }}</dd>
           </div>
           <div>
             <dt>待打印</dt>
             <dd>{{ status?.pending_files ?? store.pendingFiles.length }} 个</dd>
           </div>
         </dl>
-        <ul v-if="status?.wechat.notes.length" class="notes">
-          <li v-for="item in status.wechat.notes" :key="item">{{ item }}</li>
-        </ul>
       </article>
 
       <article class="card">
         <div class="card-title">
           <AppIcon name="home" :size="20" />
-          <h2>局域网与隐私</h2>
+          <h2>本机服务</h2>
         </div>
         <dl>
           <div>
-            <dt>访问范围</dt>
-            <dd>{{ status?.lan_only ? '仅家庭局域网' : '允许其他网段' }}</dd>
-          </div>
-          <div>
             <dt>版本</dt>
             <dd>{{ status?.service.version || '0.1.0' }}</dd>
-          </div>
-          <div>
-            <dt>桌面壳</dt>
-            <dd>{{ isDesktop ? 'Electron' : '浏览器' }}</dd>
           </div>
           <div>
             <dt>手机访问</dt>
             <dd>同一 WiFi 下打开 http://电脑IP:8080</dd>
           </div>
         </dl>
-        <p class="note">
-          手机页面只能加书签，不能安装 PWA。不要让路由器把此端口映射到公网。
-        </p>
       </article>
     </section>
   </div>
@@ -191,12 +167,6 @@ const capabilityText = computed(() => {
   margin: 0;
   font-size: 32px;
   color: #143253;
-}
-
-.sub {
-  margin: 8px 0 0;
-  color: #6b859e;
-  font-size: 13.5px;
 }
 
 .ghost-button {
@@ -277,24 +247,6 @@ dd {
 
 .dot.ok {
   background: #2cc077;
-}
-
-.note {
-  margin: 16px 0 0;
-  padding: 10px 12px;
-  border-radius: 7px;
-  background: #f6faff;
-  color: #6c87a2;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.notes {
-  margin: 12px 0 0;
-  padding-left: 18px;
-  color: #8aa2ba;
-  font-size: 12px;
-  line-height: 1.7;
 }
 
 @media (max-width: 860px) {

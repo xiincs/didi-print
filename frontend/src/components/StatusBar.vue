@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
 import { useAppStore } from '../stores/app';
 import { printerStateText, printerTone } from '../utils/format';
@@ -46,12 +45,6 @@ const clock = computed(() =>
 
 <template>
   <footer class="status-bar">
-    <span class="tip">
-      <AppIcon name="bulb" :size="16" />
-      小提示：打印完成后，您可以在
-      <RouterLink to="/records" class="tip-link">「打印记录」</RouterLink>
-      中查看状态哦~
-    </span>
     <span class="spacer"></span>
     <span class="status-item printer">
       <span class="dot" :class="tone"></span>
@@ -81,25 +74,6 @@ const clock = computed(() =>
   color: #6e87a0;
   font-size: 12px;
   overflow: hidden;
-}
-
-.tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: #6f89a3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tip-link {
-  color: #2f7cf6;
-  text-decoration: none;
-}
-
-.tip-link:hover {
-  text-decoration: underline;
 }
 
 .status-item {
@@ -146,10 +120,6 @@ const clock = computed(() =>
     padding: 0 12px;
     overflow-x: auto;
     font-size: 11.5px;
-  }
-
-  .tip {
-    display: none;
   }
 
   .clock {
