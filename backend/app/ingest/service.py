@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from app.config import Settings
@@ -58,7 +59,13 @@ class IngestService:
         self.settings = settings
         self.files = files
 
-    def ingest(self, source: Path, *, origin: str = "inbox") -> IngestResult:
+    def ingest(
+        self,
+        source: Path,
+        *,
+        origin: str = "inbox",
+        discovered_at: datetime | None = None,
+    ) -> IngestResult:
         source = source.resolve()
         if source.suffix.lower() == ".dat":
             raise IngestError(
@@ -99,7 +106,7 @@ class IngestService:
             size_bytes=result.size_bytes,
             page_count=1 if result.kind.value == "image" else None,
             status=FileStatus.DISCOVERED,
-            discovered_at=now,
+            discovered_at=discovered_at or now,
             updated_at=now,
             meta={"origin": origin, "source_suffix": source.suffix.lower()},
         )

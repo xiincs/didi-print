@@ -11,6 +11,8 @@ def settings(tmp_path) -> Settings:
     loaded.storage.data_dir = tmp_path / "data"
     loaded.print.backend = "mock"
     loaded.print.mock_dir = tmp_path / "mock_printer"
+    loaded.wechat.enabled = False
+    loaded.wechat.auto_detect = False
     loaded.wechat.watch_dirs = []
     loaded.wechat.inbox_dir = tmp_path / "inbox"
     loaded.agent.enabled = False

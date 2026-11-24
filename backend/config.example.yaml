@@ -13,7 +13,8 @@ app:
   log_level: INFO
 
 wechat:
-  auto_detect: true
+  enabled: true               # 启动后自动监听微信接收目录
+  auto_detect: true           # 自动探测微信 3.x/4.x 及自定义保存位置
   # 支持 %USERPROFILE% 展开；微信 3.x / 4.x 常见路径都在这里。
   watch_dirs:
     - "%USERPROFILE%/Documents/WeChat Files"
@@ -21,6 +22,9 @@ wechat:
   inbox_dir: "inbox"          # 手动投放兜底目录，相对 storage.data_dir
   decode_dat_images: true     # 仅本地解码，不上传
   stable_seconds: 3           # 文件大小/修改时间稳定后才入库
+  scan_existing: true         # 启动时回填微信目录里已有的最近文件
+  scan_limit: 30              # 最多回填多少个文件
+  scan_days: 7                # 只回填最近多少天；0 = 不限
   ignore_globs:
     - "*.tmp"
     - "*.db"

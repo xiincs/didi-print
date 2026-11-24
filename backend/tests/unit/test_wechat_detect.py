@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+from app.config import EXAMPLE_CONFIG, load_settings
+from app.watcher import wechat_detect
+from app.watcher.service import WatchService
+from app.watcher.wechat_detect import WechatDetection, detect
+
+
+def _settings(tmp_path: Path):
+    loaded = load_settings(EXAMPLE_CONFIG)
+    loaded.storage.data_dir = tmp_path / "data"
+    loaded.wechat.enabled = False
+    loaded.wechat.auto_detect = False
+    loaded.wechat.watch_dirs = []
+    loaded.wechat.inbox_dir = tmp_path / "inbox"
+    return loaded
+
+
+def test_detects_custom_xwechat_save_location(tmp_path, monkeypatch):
+    save_root = tmp_path / "custom-drive"
+    data_root = save_root / "xwechat_files"
+    (data_root / "wxid_test" / "msg" / "file").mkdir(parents=True)
+
+    config_dir = tmp_path / "appdata" / "Tencent" / "xwechat" / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "save.ini").write_text(str(save_root), encoding="utf-8")
+
+    monkeypatch.setattr(wechat_detect, "_xwechat_config_dir", lambda: config_dir)
+    monkeypatch.setattr(wechat_detect, "default_roots", lambda: [])
+    monkeypatch.setattr(wechat_detect, "_roots_from_drive_scan", lambda: [])
+
+    settings = _settings(tmp_path)
+    settings.wechat.auto_detect = True
+
+    result = detect(settings)
+
+    assert data_root in result.roots
+    assert result.available
+
+
+def test_content_dirs_prefer_file_subdirectory(tmp_path):
+    account = tmp_path / "xwechat_files" / "wxid_test"
+    file_dir = account / "msg" / "file"
+    file_dir.mkdir(parents=True)
+    (account / "msg" / "attach" / "chat" / "2026-11" / "Img").mkdir(parents=True)
+
+    settings = _settings(tmp_path)
+    service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
+    detection = WechatDetection(roots=[tmp_path / "xwechat_files"])
+
+    assert service._content_dirs(detection) == [file_dir]
+
+
+def test_backfill_limits_by_age_and_count(tmp_path, monkeypatch):
+    file_dir = tmp_path / "account" / "msg" / "file" / "2026-11"
+    file_dir.mkdir(parents=True)
+    now = time.time()
+
+    newest = file_dir / "newest.pdf"
+    newest.write_bytes(b"%PDF-1.4")
+    second = file_dir / "second.docx"
+    second.write_bytes(b"PK\x03\x04")
+    old = file_dir / "old.pdf"
+    old.write_bytes(b"%PDF-1.4")
+    not_allowed = file_dir / "archive.zip"
+    not_allowed.write_bytes(b"PK\x03\x04")
+
+    os.utime(newest, (now, now))
+    os.utime(second, (now - 60, now - 60))
+    os.utime(old, (now - 30 * 86400, now - 30 * 86400))
+    os.utime(not_allowed, (now, now))
+
+    settings = _settings(tmp_path)
+    settings.wechat.scan_existing = True
+    settings.wechat.scan_days = 7
+    settings.wechat.scan_limit = 1
+
+    service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
+    service._targets = [file_dir]
+    submitted: list[Path] = []
+    monkeypatch.setattr(
+        service, "submit", lambda path, assume_stable=False: submitted.append(path)
+    )
+
+    service._backfill()
+
+    assert submitted == [newest]

@@ -177,7 +177,7 @@ async function primaryAction(): Promise<void> {
 
         <button type="button" class="browse-note" @click="store.loadFiles()">
           <AppIcon name="folder" :size="15" />
-          浏览更多文件…
+          找不到想要的文件？点击浏览更多文件…
         </button>
       </div>
 

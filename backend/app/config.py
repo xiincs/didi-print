@@ -44,11 +44,16 @@ class AppSection(_Section):
 
 
 class WechatSection(_Section):
+    enabled: bool = True
     auto_detect: bool = True
     watch_dirs: list[Path] = Field(default_factory=list)
     inbox_dir: PathValue = None
     decode_dat_images: bool = True
     stable_seconds: float = Field(default=3.0, ge=0, le=120)
+    # 启动时回填最近收到的文件，让界面一打开就能看到真实微信文件。
+    scan_existing: bool = True
+    scan_limit: int = Field(default=30, ge=0, le=500)
+    scan_days: int = Field(default=7, ge=0, le=3650)
     ignore_globs: list[str] = Field(
         default_factory=lambda: ["*.tmp", "*.db", "*.db-wal", "*.db-shm", "*.ini", "*.log"]
     )

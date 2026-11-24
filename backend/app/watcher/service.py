@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import os
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 
@@ -19,6 +22,7 @@ from watchdog.observers import Observer
 
 from app.config import Settings
 from app.ingest.service import IngestError, IngestResult, IngestService
+from app.ingest.sniff import ALLOWED_EXTENSIONS
 from app.watcher.stability import wait_until_stable
 from app.watcher.wechat_detect import WechatDetection, detect
 
@@ -28,6 +32,28 @@ _SKIP_NAMES = {"desktop.ini", "thumbs.db"}
 _SUPPORTED_SUFFIXES = {
     ".pdf", ".doc", ".docx", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".dat"
 }
+
+# 微信真正存放“收到的文件”的目录（相对账号目录）。
+# 4.x：msg/file；3.x：FileStorage/File。图片缓存（.dat）暂不解码，不在这里监听。
+_FILE_SUBDIRS = ("msg/file", "FileStorage/File")
+
+# 兜底监听整个微信根目录时要绕开的缓存/小程序目录，避免把广告图当作业。
+_EXCLUDED_PARTS = {"applet", "cache", "temp", "thumb", "video", "emoticon"}
+
+
+def _is_excluded(path: Path, base: Path | None = None) -> bool:
+    """判断文件是否位于缓存/小程序目录中。
+
+    只看监听根目录以下的相对路径，避免把 Windows 临时目录里的
+    ``AppData\\Local\\Temp`` 误判成微信缓存。
+    """
+    parts = path.parts
+    if base is not None:
+        try:
+            parts = path.relative_to(base).parts
+        except ValueError:
+            parts = path.parts
+    return any(part.lower() in _EXCLUDED_PARTS for part in parts[:-1])
 
 
 class _Handler(FileSystemEventHandler):
@@ -61,6 +87,7 @@ class WatchService:
         self.on_ingested = on_ingested
         self.detection: WechatDetection | None = None
         self._observer: Observer | None = None  # type: ignore[valid-type]
+        self._targets: list[Path] = []
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="didi-watch")
         self._pending: dict[str, Future[None]] = {}
         self._lock = Lock()
@@ -75,16 +102,15 @@ class WatchService:
 
         detection = detect(self.settings)
         self.detection = detection
+        self._targets = self._content_dirs(detection)
 
         observer = Observer()
         handler = _Handler(self)
         watched = 0
-        for root in detection.roots:
-            if not root.exists():
-                continue
-            observer.schedule(handler, str(root), recursive=True)
+        for target in self._targets:
+            observer.schedule(handler, str(target), recursive=True)
             watched += 1
-            logger.info("监听微信目录: %s", root)
+            logger.info("监听微信目录: %s", target)
 
         inbox = self.settings.inbox_path
         inbox.mkdir(parents=True, exist_ok=True)
@@ -95,6 +121,7 @@ class WatchService:
             logger.warning("没有可监听的微信目录；仅使用收件箱兜底")
         observer.start()
         self._observer = observer
+        self._backfill()
         return detection
 
     def stop(self) -> None:
@@ -104,7 +131,7 @@ class WatchService:
             self._observer = None
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-    def submit(self, path: Path) -> None:
+    def submit(self, path: Path, *, assume_stable: bool = False) -> None:
         if not self._should_process(path):
             return
         key = str(path)
@@ -112,22 +139,44 @@ class WatchService:
             future = self._pending.get(key)
             if future is not None and not future.done():
                 return
-            self._pending[key] = self._executor.submit(self._process, path)
+            self._pending[key] = self._executor.submit(
+                self._process, path, assume_stable
+            )
 
     def _should_process(self, path: Path) -> bool:
         name = path.name
         lower = name.lower()
         if lower in _SKIP_NAMES or name.startswith("~$"):
             return False
+        base = next(
+            (target for target in self._targets if path.is_relative_to(target)), None
+        )
+        if base is not None and _is_excluded(path, base):
+            return False
         if any(fnmatch.fnmatch(lower, pattern.lower()) for pattern in self.settings.wechat.ignore_globs):
             return False
         return path.suffix.lower() in _SUPPORTED_SUFFIXES
 
-    def _process(self, path: Path) -> None:
+    def _process(self, path: Path, assume_stable: bool = False) -> None:
         try:
-            if not wait_until_stable(path, stable_seconds=self.settings.wechat.stable_seconds):
+            # 回填时文件通常已落盘；仍做一次短稳定检测，避免复制半截文件。
+            stable_seconds = self.settings.wechat.stable_seconds
+            if assume_stable:
+                stable_seconds = min(stable_seconds, 1.0)
+            if not wait_until_stable(path, stable_seconds=stable_seconds):
                 return
-            result = self.ingest.ingest(path, origin="wechat")
+            discovered_at = None
+            if assume_stable:
+                # 回填的是微信里已有的文件：用文件时间排序，避免全按“现在”排。
+                try:
+                    discovered_at = datetime.fromtimestamp(
+                        path.stat().st_mtime, tz=UTC
+                    )
+                except OSError:
+                    discovered_at = None
+            result = self.ingest.ingest(
+                path, origin="wechat", discovered_at=discovered_at
+            )
             if self.on_ingested is not None:
                 self.on_ingested(result)
         except IngestError as exc:
@@ -137,3 +186,98 @@ class WatchService:
         finally:
             with self._lock:
                 self._pending.pop(str(path), None)
+
+    def _content_dirs(self, detection: WechatDetection) -> list[Path]:
+        """只监听真正存放文件的子目录，避免递归缓存/视频目录产生噪音。
+
+        自动探测到的根目录如果不符合已知结构，就不整棵递归监听（否则会把
+        小程序缓存、广告图当作业）；只有用户显式配置的目录才退回整根监听。
+        """
+        configured = {
+            os.path.normcase(str(self.settings.resolve_path(path)))
+            for path in self.settings.wechat.watch_dirs
+        }
+        targets: list[Path] = []
+        for root in detection.roots:
+            found_for_root = False
+            try:
+                accounts = [path for path in root.iterdir() if path.is_dir()]
+            except OSError as exc:
+                logger.warning("无法读取微信目录 %s: %s", root, exc)
+                accounts = []
+            for account in accounts:
+                for relative in _FILE_SUBDIRS:
+                    candidate = account / relative
+                    if candidate.is_dir():
+                        targets.append(candidate)
+                        found_for_root = True
+            if found_for_root:
+                continue
+            if os.path.normcase(str(root)) in configured:
+                targets.append(root)
+            else:
+                logger.warning("未在 %s 找到微信文件子目录，跳过自动监听", root)
+        return _dedupe_paths(targets)
+
+    def _backfill(self) -> None:
+        """启动时把微信目录里最近收到的文件补进列表。
+
+        只读取文件时间与大小；数量由 ``wechat.scan_limit`` 和
+        ``wechat.scan_days`` 限制，避免一次复制大量历史文件。
+        """
+        if not self.settings.wechat.scan_existing:
+            return
+        limit = self.settings.wechat.scan_limit
+        if limit <= 0:
+            return
+        days = self.settings.wechat.scan_days
+        cutoff = time.time() - days * 86400 if days > 0 else None
+
+        candidates: list[tuple[float, Path]] = []
+        seen: set[str] = set()
+        for target in self._targets:
+            for dirpath, _dirnames, filenames in os.walk(target):
+                for filename in filenames:
+                    if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+                        continue
+                    path = Path(dirpath) / filename
+                    if _is_excluded(path, target):
+                        continue
+                    try:
+                        mtime = path.stat().st_mtime
+                    except OSError:
+                        continue
+                    if cutoff is not None and mtime < cutoff:
+                        continue
+                    key = os.path.normcase(str(path))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((mtime, path))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        selected = candidates[:limit]
+        for _, path in selected:
+            self.submit(path, assume_stable=True)
+        window = f"最近 {days} 天内" if days > 0 else "全部历史文件"
+        if candidates:
+            logger.info(
+                "启动回填：%s发现 %d 个文件，入库最新 %d 个",
+                window,
+                len(candidates),
+                len(selected),
+            )
+        else:
+            logger.info("启动回填：%s没有发现可入库的微信文件", window)
+
+
+def _dedupe_paths(paths: list[Path]) -> list[Path]:
+    seen: set[str] = set()
+    result: list[Path] = []
+    for path in paths:
+        key = os.path.normcase(str(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(path)
+    return result

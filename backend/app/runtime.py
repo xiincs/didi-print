@@ -81,11 +81,17 @@ class AppRuntime:
         self.events.attach_loop(asyncio.get_running_loop())
         self.wechat_detection = detect(self.settings)
 
-        # 骨架阶段默认不自动监听真实微信目录；M1 联调时设置 DIDI_PRINT_WATCH=1。
-        if os.getenv("DIDI_PRINT_WATCH", "").strip() in {"1", "true", "yes"}:
+        # 默认监听微信接收目录；可用 DIDI_PRINT_WATCH=0 临时关闭。
+        watch_enabled = self.settings.wechat.enabled
+        override = os.getenv("DIDI_PRINT_WATCH", "").strip().lower()
+        if override in {"1", "true", "yes"}:
+            watch_enabled = True
+        elif override in {"0", "false", "no"}:
+            watch_enabled = False
+        if watch_enabled:
             self.wechat_detection = self.watcher.start()
         else:
-            logger.info("目录监听未启动（开发骨架阶段；DIDI_PRINT_WATCH=1 可启用）")
+            logger.info("目录监听未启动（wechat.enabled=false 或 DIDI_PRINT_WATCH=0）")
 
         logger.info(
             "滴滴打印后端已启动 v%s，数据目录 %s", __version__, self.settings.data_path
