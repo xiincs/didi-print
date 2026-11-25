@@ -54,7 +54,7 @@ class FileOut(BaseModel):
             if adjustment.mode == "original":
                 summary = "按原图打印"
             elif needs_attention:
-                summary = "已自动优化，有地方建议看看"
+                summary = "已自动优化,有地方建议看看"
             else:
                 summary = "已自动优化"
             confirm_count = sum(

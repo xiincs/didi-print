@@ -155,7 +155,7 @@ async function printIt(): Promise<void> {
       <div>
         <p class="eyebrow">定制打印</p>
         <h1>想打印什么？直接告诉它</h1>
-        <p class="sub">Agent 会生成内容并排版；先在右侧预览，满意后再打印。</p>
+        <p class="sub">AI 会生成内容并排版；先在右侧预览，满意后再打印。</p>
       </div>
       <span class="privacy-pill">
         <AppIcon name="spark" :size="15" />
@@ -180,24 +180,14 @@ async function printIt(): Promise<void> {
             <AppIcon name="bulb" :size="38" />
             <p>古诗、口算题、田字格、单词表、课程表、请假条……都可以直接说。</p>
             <div class="examples">
-              <button
-                v-for="example in examples"
-                :key="example"
-                type="button"
-                class="example-chip"
-                @click="send(example)"
-              >
+              <button v-for="example in examples" :key="example" type="button" class="example-chip"
+                @click="send(example)">
                 {{ example }}
               </button>
             </div>
           </div>
 
-          <div
-            v-for="(line, index) in messages"
-            :key="index"
-            class="chat-line"
-            :class="line.role"
-          >
+          <div v-for="(line, index) in messages" :key="index" class="chat-line" :class="line.role">
             <span v-if="line.role === 'assistant'" class="avatar">
               <AppIcon name="spark" :size="16" />
             </span>
@@ -205,7 +195,9 @@ async function printIt(): Promise<void> {
           </div>
 
           <div v-if="generating" class="chat-line assistant">
-            <span class="avatar"><AppIcon name="spark" :size="16" /></span>
+            <span class="avatar">
+              <AppIcon name="spark" :size="16" />
+            </span>
             <p class="bubble typing">
               <LoadingSpinner :size="14" label="正在生成文档" />
               正在生成文档…
@@ -216,27 +208,13 @@ async function printIt(): Promise<void> {
         <p v-if="error" class="error">{{ error }}</p>
 
         <div class="composer">
-          <textarea
-            v-model="input"
-            rows="2"
-            maxlength="2000"
-            placeholder="例如：打印《静夜思》注音版；20 道 100 以内加减法；把这段文字加上拼音…"
-            :disabled="generating"
-            @keydown="onKeydown"
-          ></textarea>
-          <button
-            type="button"
-            class="send-button"
-            :disabled="generating || !input.trim()"
-            @click="send()"
-          >
+          <textarea v-model="input" rows="2" maxlength="2000" placeholder="说说你想打印什么…"
+            :disabled="generating" @keydown="onKeydown"></textarea>
+          <button type="button" class="send-button" :disabled="generating || !input.trim()" @click="send()">
             <LoadingSpinner v-if="generating" :size="16" label="正在生成" />
             {{ generating ? '生成中…' : '发送' }}
           </button>
         </div>
-        <p class="hint">
-          继续发送“字大一点”“再加 10 道题”“拼音放下面”，可以继续完善当前文档。
-        </p>
       </div>
 
       <div class="panel preview-panel">
@@ -285,12 +263,7 @@ async function printIt(): Promise<void> {
             </select>
           </label>
 
-          <button
-            type="button"
-            class="print-button"
-            :disabled="!canPrint"
-            @click="printIt"
-          >
+          <button type="button" class="print-button" :disabled="!canPrint" @click="printIt">
             <LoadingSpinner v-if="printing" :size="18" label="正在提交打印" />
             <AppIcon v-else name="printer" :size="20" />
             {{ printing ? '正在提交…' : '打印这份' }}
@@ -578,13 +551,6 @@ async function printIt(): Promise<void> {
 .send-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.hint {
-  margin: 0;
-  font-size: 12px;
-  color: #93a8bd;
-  line-height: 1.6;
 }
 
 .preview-panel {

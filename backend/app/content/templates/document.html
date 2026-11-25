@@ -6,84 +6,145 @@
   <style>
     @page {
       size: {{ document.paper }}{% if document.orientation == "landscape" %} landscape{% endif %};
-      margin: 16mm 15mm;
+      margin: {{ design.margin_top_mm }}mm {{ design.margin_right_mm }}mm {{ design.margin_bottom_mm }}mm {{ design.margin_left_mm }}mm;
     }
+    {{ page_number_css | safe }}
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
       color: #111;
       background: #fff;
-      font-family: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
-      font-size: {{ document.font_size_pt }}pt;
-      line-height: 1.75;
+      font-family: {{ design.font_body }};
+      font-size: {{ design.body_size_pt }}pt;
+      line-height: {{ design.line_height }};
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
     .doc-title {
       margin: 0 0 3mm;
-      text-align: center;
-      font-size: {{ (document.font_size_pt * 1.8) | round(1) }}pt;
-      font-weight: 700;
-      letter-spacing: 0.06em;
+      text-align: {{ design.title_align }};
+      font-family: {{ design.font_title }};
+      font-size: {{ design.title_size_pt }}pt;
+      font-weight: {{ 700 if design.title_bold else 400 }};
+      letter-spacing: {{ design.title_letter_spacing_em }}em;
+      break-after: avoid;
     }
     .doc-subtitle {
       margin: 0 0 7mm;
       text-align: center;
-      font-size: {{ (document.font_size_pt * 1.05) | round(1) }}pt;
+      font-size: {{ (design.body_size_pt * 1.05) | round(1) }}pt;
       color: #444;
+      break-after: avoid;
     }
-    .block { margin: 0 0 4mm; break-inside: avoid; }
-    h2, h3, h4 { margin: 5mm 0 2.5mm; line-height: 1.4; break-after: avoid; }
-    h2 { font-size: {{ (document.font_size_pt * 1.45) | round(1) }}pt; }
-    h3 { font-size: {{ (document.font_size_pt * 1.2) | round(1) }}pt; }
-    h4 { font-size: {{ document.font_size_pt }}pt; }
-    .paragraph { white-space: pre-wrap; }
-    ul, ol { margin: 0 0 4mm; padding-left: 7mm; }
-    li { margin: 1mm 0; }
-    table {
+    .block { margin: 0 0 {{ design.paragraph_space_after_mm }}mm; }
+    .keep-together { break-inside: avoid; }
+    .break-before { break-before: page; page-break-before: always; }
+    h2, h3, h4 {
+      margin: 5mm 0 2.5mm;
+      line-height: 1.4;
+      break-after: avoid;
+      break-inside: avoid;
+      font-family: {{ design.font_heading }};
+      font-weight: {{ 700 if design.heading_bold else 400 }};
+    }
+    h2 { font-size: {{ design.heading_size_pt }}pt; }
+    h3 { font-size: {{ design.heading3_size_pt }}pt; }
+    h4 { font-size: {{ design.heading4_size_pt }}pt; }
+    .paragraph {
+      white-space: pre-wrap;
+      text-align: {{ design.paragraph_align }};
+      text-indent: {{ design.paragraph_indent_em }}em;
+      orphans: 2;
+      widows: 2;
+    }
+    ul, ol { margin: 0 0 {{ design.paragraph_space_after_mm }}mm; padding-left: 7mm; }
+    li { margin: 1mm 0; break-inside: avoid; }
+    .item-answer-lines { margin: 1mm 0 2mm; }
+    .item-answer-lines .answer-line {
+      display: block;
+      height: var(--answer-line-height, 8mm);
+      border-bottom: 0.5pt solid #999;
+    }
+    table.block {
       width: 100%;
       border-collapse: collapse;
-      margin: 0 0 4mm;
+      break-inside: auto;
     }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
     th, td {
-      border: 0.6pt solid #444;
+      border: {{ design.table_border_pt }}pt solid #444;
       padding: 2mm 2.5mm;
       text-align: left;
       vertical-align: top;
       word-break: break-word;
     }
-    th { background: #f2f2f2; font-weight: 600; }
-    .grid {
-      border-top: 0.6pt solid #333;
-      border-left: 0.6pt solid #333;
-      margin: 0 0 4mm;
+    th {
+      background: {{ "#f2f2f2" if design.table_header_background else "transparent" }};
+      font-weight: {{ 600 if design.table_header_bold else 400 }};
     }
-    .grid-row { display: flex; }
-    .cell {
-      flex: 1 1 0;
-      aspect-ratio: 1 / 1;
-      border-right: 0.6pt solid #333;
-      border-bottom: 0.6pt solid #333;
+    .table-plain th, .table-plain td {
+      border: none;
+      padding: 1mm 2mm;
+    }
+    .table-plain th { background: transparent; }
+    .table-three-line {
+      border-top: {{ design.table_border_pt }}pt solid #333;
+      border-bottom: {{ design.table_border_pt }}pt solid #333;
+    }
+    .table-three-line th, .table-three-line td {
+      border: none;
+      border-bottom: 0.5pt solid #333;
+      padding: 1.5mm 2.5mm;
+    }
+    .table-three-line th { background: transparent; }
+    .table-three-line tbody tr:last-child td { border-bottom: none; }
+    table.grid {
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin: 0 auto {{ design.paragraph_space_after_mm }}mm;
+      break-inside: auto;
+    }
+    table.grid td.cell {
+      padding: 0;
       position: relative;
+      border: {{ design.grid_line_pt }}pt solid #333;
+      line-height: 0;
     }
-    .grid-tian .cell::before,
-    .grid-tian .cell::after {
+    table.grid .cell-inner { position: absolute; inset: 0; }
+    .cell-inner::before, .cell-inner::after {
       content: "";
       position: absolute;
     }
-    .grid-tian .cell::before {
+    .grid-inner-dashed .cell-inner::before {
       left: 50%;
       top: 0;
       bottom: 0;
       border-left: 0.5pt dashed #999;
     }
-    .grid-tian .cell::after {
+    .grid-inner-dashed .cell-inner::after {
       top: 50%;
       left: 0;
       right: 0;
       border-top: 0.5pt dashed #999;
     }
+    .grid-inner-solid .cell-inner::before {
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      border-left: 0.5pt solid #999;
+    }
+    .grid-inner-solid .cell-inner::after {
+      top: 50%;
+      left: 0;
+      right: 0;
+      border-top: 0.5pt solid #999;
+    }
+    .grid-inner-none .cell-inner::before,
+    .grid-inner-none .cell-inner::after,
+    .grid-blank .cell-inner::before,
+    .grid-blank .cell-inner::after { content: none; }
     .pinyin-block .line {
       text-align: center;
       line-height: 2.4;
@@ -94,8 +155,8 @@
     .pinyin-above ruby { ruby-position: over; }
     .pinyin-below ruby { ruby-position: under; }
     rt {
-      font-family: "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
-      font-size: {{ (document.font_size_pt * 0.55) | round(1) }}pt;
+      font-family: {{ design.font_pinyin }};
+      font-size: {{ design.pinyin_size_pt }}pt;
       font-weight: 400;
       color: #222;
       letter-spacing: 0;
@@ -104,16 +165,41 @@
       text-decoration: underline dotted #b36b00;
       text-underline-offset: 1px;
     }
-    .divider { border-top: 0.6pt solid #bbb; margin: 5mm 0; }
-    .page-break { page-break-before: always; }
+    .divider { border-top: 0.6pt solid #bbb; margin: 5mm 0; break-inside: avoid; }
+    .page-break { break-before: page; page-break-before: always; }
+    .answer-lines { break-inside: auto; }
+    .answer-lines .answer-line {
+      height: var(--answer-line-height, 8mm);
+      border-bottom: 0.5pt solid #999;
+      break-inside: avoid;
+    }
+    .fill-fields {
+      display: grid;
+      gap: 3mm 8mm;
+      break-inside: avoid;
+    }
+    .fill-cols-1 { grid-template-columns: 1fr; }
+    .fill-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fill-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .fill-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .fill-field { display: flex; align-items: flex-end; gap: 2mm; break-inside: avoid; }
+    .fill-label { white-space: nowrap; }
+    .fill-blank {
+      flex: 1 1 auto;
+      min-width: 10mm;
+      height: 1.4em;
+      border-bottom: 0.6pt solid #333;
+    }
     .footnote {
       margin-top: 8mm;
       padding-top: 3mm;
       border-top: 0.4pt solid #bbb;
-      font-size: 8.5pt;
+      font-size: {{ design.footer_size_pt }}pt;
       line-height: 1.6;
       color: #555;
       word-break: break-all;
+      break-before: avoid;
+      break-inside: avoid;
     }
     .footnote p { margin: 1mm 0; }
   </style>
@@ -126,16 +212,23 @@
     {% endif %}
 
     {% for block in blocks %}
+      {% set block_class = "block " ~ block.classes %}
       {% if block.type == "heading" %}
-      <h{{ block.level + 1 }}>{{ block.text }}</h{{ block.level + 1 }}>
+      <h{{ block.level + 1 }} class="{{ block_class }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>{{ block.text }}</h{{ block.level + 1 }}>
       {% elif block.type == "paragraph" %}
-      <p class="block paragraph">{{ block.text }}</p>
+      <p class="{{ block_class }} paragraph"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>{{ block.text }}</p>
       {% elif block.type == "list" %}
-      {% if block.ordered %}<ol class="block">{% else %}<ul class="block">{% endif %}
-      {% for item in block["items"] %}<li>{{ item }}</li>{% endfor %}
+      {% if block.ordered %}<ol class="{{ block_class }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>{% else %}<ul class="{{ block_class }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>{% endif %}
+      {% for item in block["items"] %}
+      <li>{{ item }}{% if block.answer_lines_per_item %}
+        <div class="item-answer-lines">
+          {% for _line in range(block.answer_lines_per_item) %}<span class="answer-line"></span>{% endfor %}
+        </div>
+      {% endif %}</li>
+      {% endfor %}
       {% if block.ordered %}</ol>{% else %}</ul>{% endif %}
       {% elif block.type == "table" %}
-      <table class="block">
+      <table class="{{ block_class }} table-{{ block.table_style }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>
         {% if block.headers %}
         <thead><tr>{% for header in block.headers %}<th>{{ header }}</th>{% endfor %}</tr></thead>
         {% endif %}
@@ -146,7 +239,7 @@
         </tbody>
       </table>
       {% elif block.type == "pinyin" %}
-      <div class="block pinyin-block pinyin-{{ block.pinyin_position }}">
+      <div class="{{ block_class }} pinyin-block pinyin-{{ block.pinyin_position }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>
         {% for line in block.annotated_lines %}
           {% if line.text.strip() %}
           <p class="line">
@@ -164,25 +257,42 @@
         {% endfor %}
       </div>
       {% elif block.type == "grid" %}
-      <div class="block grid grid-{{ block.grid_style }}">
-        {% for _row in range(block.grid_rows) %}
-        <div class="grid-row">{% for _col in range(block.grid_cols) %}<span class="cell"></span>{% endfor %}</div>
+      {% if block.grid_width_mm %}
+      <table class="{{ block_class }} grid grid-{{ block.grid_style }} grid-inner-{{ design.grid_inner_style }}" style="width: {{ block.grid_width_mm }}mm;{% if block.css %} {{ block.css | safe }}{% endif %}">
+        <tbody>
+          {% for _row in range(block.grid_rows) %}
+          <tr>{% for _col in range(block.grid_cols) %}<td class="cell" style="width: {{ block.cell_size_mm }}mm; height: {{ block.cell_size_mm }}mm;"><span class="cell-inner"></span></td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      {% elif block.type == "answer_lines" %}
+      <div class="{{ block_class }} answer-lines" style="--answer-line-height: {{ block.answer_line_height_mm }}mm;{% if block.css %} {{ block.css | safe }}{% endif %}">
+        {% for _line in range(block.answer_count) %}<div class="answer-line"></div>{% endfor %}
+      </div>
+      {% elif block.type == "fill_fields" %}
+      <div class="{{ block_class }} fill-fields fill-cols-{{ block.fill_columns }}"{% if block.css %} style="{{ block.css | safe }}"{% endif %}>
+        {% for item in block["items"] %}
+        <span class="fill-field"><span class="fill-label">{{ item }}</span><span class="fill-blank"></span></span>
         {% endfor %}
       </div>
       {% elif block.type == "divider" %}
-      <div class="divider"></div>
+      <div class="{{ block_class }} divider"{% if block.css %} style="{{ block.css | safe }}"{% endif %}></div>
       {% elif block.type == "page_break" %}
       <div class="page-break"></div>
       {% endif %}
     {% endfor %}
 
+    {% set has_footer = (design.show_source and document.source_url) or (design.show_notes and document.notes) or (design.show_warnings and warnings) %}
+    {% if has_footer %}
     <div class="footnote">
-      {% if document.source_url %}
+      {% if design.show_source and document.source_url %}
       <p>来源：{{ document.source_name or "联网检索" }} · {{ document.source_url }}</p>
       {% endif %}
-      {% if document.notes %}<p>{{ document.notes }}</p>{% endif %}
-      {% if warnings %}<p>{{ warnings | join("；") }}</p>{% endif %}
+      {% if design.show_notes and document.notes %}<p>{{ document.notes }}</p>{% endif %}
+      {% if design.show_warnings and warnings %}<p>{{ warnings | join("；") }}</p>{% endif %}
     </div>
+    {% endif %}
   </main>
 </body>
 </html>

@@ -11,9 +11,17 @@ import time
 from pathlib import Path
 
 from app.config import Settings
+from app.content.design import (
+    block_css,
+    build_page_number_css,
+    grid_cell_metrics,
+    resolve_design,
+)
 from app.content.models import (
+    CustomBlock,
     CustomDocument,
     DocumentBlockType,
+    PageNumberMode,
     Poem,
     PoemOptions,
     PoemSearchResult,
@@ -73,11 +81,69 @@ class ContentStudio:
 
     # ---------- 通用定制文档 ----------
 
-    def render_custom(self, document: CustomDocument) -> RenderedDocument:
+    @staticmethod
+    def _filter_page_breaks(blocks: list[CustomBlock]) -> list[CustomBlock]:
+        """丢掉开头、连续和末尾的分页符，避免空白页/页脚单独成页。"""
+        filtered: list[CustomBlock] = []
+        for index, block in enumerate(blocks):
+            if block.type is DocumentBlockType.PAGE_BREAK:
+                if not filtered:
+                    continue
+                if filtered[-1].type is DocumentBlockType.PAGE_BREAK:
+                    continue
+                if all(
+                    later.type is DocumentBlockType.PAGE_BREAK
+                    for later in blocks[index + 1 :]
+                ):
+                    continue
+            filtered.append(block)
+        return filtered
+
+    def render_custom(
+        self,
+        document: CustomDocument,
+        *,
+        show_page_numbers: bool | None = None,
+    ) -> RenderedDocument:
+        design = resolve_design(document)
+        page_numbers = document.design.page_numbers
+        if show_page_numbers is None:
+            show_page_numbers = page_numbers.mode != PageNumberMode.NEVER
+        page_number_css = (
+            build_page_number_css(page_numbers, design["font_page_numbers"])
+            if show_page_numbers
+            else ""
+        )
+
         warnings: list[str] = []
         blocks: list[dict] = []
-        for block in document.blocks:
+        for index, block in enumerate(self._filter_page_breaks(document.blocks)):
             entry = block.model_dump(mode="json")
+            entry["css"] = block_css(block.style, design)
+            classes: list[str] = []
+            if block.style.keep_together:
+                classes.append("keep-together")
+            if block.style.page_break_before and index > 0:
+                classes.append("break-before")
+            entry["classes"] = " ".join(classes)
+            entry["table_style"] = (
+                block.style.table_style.value
+                if block.style.table_style is not None
+                else design["table_style"]
+            )
+            entry["answer_line_height_mm"] = (
+                block.style.answer_line_height_mm
+                if block.style.answer_line_height_mm is not None
+                else block.answer_line_height_mm
+            )
+
+            if block.type is DocumentBlockType.LIST and block.answer_lines_per_item:
+                css = entry["css"]
+                answer_var = (
+                    f"--answer-line-height: {entry['answer_line_height_mm']:g}mm"
+                )
+                entry["css"] = f"{css}; {answer_var}" if css else answer_var
+
             if block.type is DocumentBlockType.PINYIN:
                 annotated, block_warnings = self.poems.pinyin.annotate_lines(
                     block.lines
@@ -86,14 +152,33 @@ class ContentStudio:
                     line.model_dump(mode="json") for line in annotated
                 ]
                 warnings.extend(block_warnings)
+
+            if block.type is DocumentBlockType.GRID:
+                metrics = grid_cell_metrics(block, design)
+                if metrics is None:
+                    entry["grid_width_mm"] = None
+                else:
+                    cell, width = metrics
+                    entry["cell_size_mm"] = round(cell, 2)
+                    entry["grid_width_mm"] = round(width, 2)
+
+            if block.type is DocumentBlockType.FILL_FIELDS:
+                entry["fill_columns"] = block.fill_columns
+
             blocks.append(entry)
 
         html = render_template(
             "document.html",
-            {"document": document, "blocks": blocks, "warnings": warnings},
+            {
+                "document": document,
+                "design": design,
+                "blocks": blocks,
+                "warnings": warnings,
+                "page_number_css": page_number_css,
+            },
         )
         cache_key = hashlib.sha256(
-            f"custom-v1\x00{document.model_dump_json()}\x00{html}".encode()
+            f"custom-v2\x00{document.model_dump_json()}\x00{html}".encode()
         ).hexdigest()[:20]
         return RenderedDocument(
             title=document.title,
@@ -107,7 +192,19 @@ class ContentStudio:
         self, document: CustomDocument
     ) -> tuple[Path, RenderedDocument]:
         rendered = self.render_custom(document)
-        return self._render_cached(rendered)
+        pdf_path, rendered = self._render_cached(rendered)
+
+        # AUTO：单页文档不显示页码；先按带页码渲染，量出页数后必要时重排一次。
+        if document.design.page_numbers.mode == PageNumberMode.AUTO:
+            import pymupdf
+
+            with pymupdf.open(pdf_path) as pdf:
+                page_count = pdf.page_count
+            if page_count <= 1:
+                rendered = self.render_custom(document, show_page_numbers=False)
+                pdf_path, rendered = self._render_cached(rendered)
+
+        return pdf_path, rendered
 
     # ---------- 缓存与渲染 ----------
 

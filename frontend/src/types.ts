@@ -195,6 +195,8 @@ export type DocumentBlockType =
   | 'table'
   | 'pinyin'
   | 'grid'
+  | 'answer_lines'
+  | 'fill_fields'
   | 'divider'
   | 'page_break';
 
@@ -211,6 +213,11 @@ export interface DocumentBlock {
   grid_rows?: number;
   grid_cols?: number;
   grid_style?: 'tian' | 'blank';
+  answer_lines_per_item?: number;
+  answer_count?: number;
+  answer_line_height_mm?: number;
+  fill_columns?: number;
+  style?: Record<string, unknown>;
 }
 
 export interface CustomDocument {
@@ -220,6 +227,7 @@ export interface CustomDocument {
   font_size_pt: number;
   paper: 'A4' | 'A5';
   orientation: 'portrait' | 'landscape';
+  design?: Record<string, unknown>;
   source_url: string;
   source_name: string;
   notes: string;
