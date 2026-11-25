@@ -86,7 +86,7 @@ function submit(): void {
             <FilePreview :file="file ?? undefined" />
           </div>
 
-          <PrintOptionsPanel v-model="options" />
+          <PrintOptionsPanel v-model="options" :file="file" />
 
           <footer class="modal-foot">
             <button type="button" class="ghost-button" @click="emit('close')">取消</button>

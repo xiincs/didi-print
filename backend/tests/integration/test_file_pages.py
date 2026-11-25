@@ -34,6 +34,10 @@ def test_pdf_page_preview(settings, tmp_path) -> None:
             assert image.status_code == 200
             assert image.content[:8] == b"\x89PNG\r\n\x1a\n"
 
+        thumb = client.get(f"/api/files/{record.id}/pages/1?width=320")
+        assert thumb.status_code == 200
+        assert thumb.content[:8] == b"\x89PNG\r\n\x1a\n"
+
         missing = client.get(f"/api/files/{record.id}/pages/3")
         assert missing.status_code == 404
 

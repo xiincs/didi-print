@@ -383,7 +383,7 @@ async function printCollection(ids: string[]): Promise<void> {
     </section>
 
     <section class="lower-grid">
-      <PrintOptionsPanel v-model="options" />
+      <PrintOptionsPanel v-model="options" :file="selected" />
 
       <aside class="action-card" :class="{ ready }">
         <div class="action-head">
@@ -881,7 +881,8 @@ async function printCollection(ids: string[]): Promise<void> {
 
   .home :deep(.field select),
   .home :deep(.stepper),
-  .home :deep(.segmented) {
+  .home :deep(.segmented),
+  .home :deep(.page-picker-button) {
     height: 34px;
   }
 

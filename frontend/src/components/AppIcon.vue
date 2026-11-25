@@ -10,6 +10,8 @@ const icons: Record<string, string> = {
   printer:
     '<path d="M7 8V3h10v5"/><rect x="4" y="8" width="16" height="9" rx="2"/><path d="M7 14h10v7H7z"/><circle cx="17" cy="11" r="1" fill="currentColor" stroke="none"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/>',
+  pages:
+    '<rect x="8" y="3" width="12" height="16" rx="2"/><path d="M16 21H6a2 2 0 0 1-2-2V7"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   spark:
     '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>',

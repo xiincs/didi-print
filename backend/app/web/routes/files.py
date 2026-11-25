@@ -182,7 +182,12 @@ def get_pages(file_id: str, runtime: RuntimeDep) -> FilePagesOut:
 
 
 @router.get("/{file_id}/pages/{page}")
-def get_page_image(file_id: str, page: int, runtime: RuntimeDep) -> FileResponse:
+def get_page_image(
+    file_id: str,
+    page: int,
+    runtime: RuntimeDep,
+    width: int = Query(default=1400, ge=120, le=2000),
+) -> FileResponse:
     record = runtime.file_repo.get(file_id)
     if record is None:
         raise HTTPException(status_code=404, detail="没有找到这个文件。")
@@ -190,7 +195,9 @@ def get_page_image(file_id: str, page: int, runtime: RuntimeDep) -> FileResponse
         raise HTTPException(status_code=404, detail="页码从 1 开始。")
     source = _source_path(record)
 
-    cache = runtime.settings.preview_path / f"{file_id}_p{page}.png"
+    # 图片只有一页，直接复用整页缓存；PDF 按需要的宽度分别缓存缩略图。
+    suffix = "" if record.kind is FileKind.IMAGE or width == 1400 else f"_w{width}"
+    cache = runtime.settings.preview_path / f"{file_id}_p{page}{suffix}.png"
     if cache.is_file() and cache.stat().st_size > 0:
         return FileResponse(cache, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
@@ -211,7 +218,7 @@ def get_page_image(file_id: str, page: int, runtime: RuntimeDep) -> FileResponse
                     detail=f"这个文件只有 {page_count} 页。",
                 )
             cache.parent.mkdir(parents=True, exist_ok=True)
-            make_thumbnail(pdf_path, cache, page_index=page - 1, max_width=1400)
+            make_thumbnail(pdf_path, cache, page_index=page - 1, max_width=width)
     except (PreviewError, ConverterError, PdfAnalysisError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return FileResponse(cache, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})

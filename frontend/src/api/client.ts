@@ -122,8 +122,9 @@ export const api = {
     return request<FilePages>(`/api/files/${fileId}/pages`);
   },
 
-  filePageUrl(fileId: string, page: number): string {
-    return `/api/files/${fileId}/pages/${page}`;
+  filePageUrl(fileId: string, page: number, width?: number): string {
+    const query = width ? `?width=${width}` : '';
+    return `/api/files/${fileId}/pages/${page}${query}`;
   },
 
   async systemStatus(): Promise<SystemStatus> {

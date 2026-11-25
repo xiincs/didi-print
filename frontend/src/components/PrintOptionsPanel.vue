@@ -1,7 +1,40 @@
 <script setup lang="ts">
-import type { PrintOptions } from '../types';
+import { computed, ref } from 'vue';
+import type { FileItem, PrintOptions } from '../types';
+import { parsePageRange } from '../utils/pageRange';
+import AppIcon from './AppIcon.vue';
+import PagePickerModal from './PagePickerModal.vue';
 
+defineProps<{ file?: FileItem | null }>();
 const options = defineModel<PrintOptions>({ required: true });
+
+const pagePickerOpen = ref(false);
+
+const pageRange = computed<string | null>({
+  get: () => options.value.page_range ?? null,
+  set: (value) => {
+    options.value = {
+      ...options.value,
+      page_range: value?.trim() ? value.trim() : null,
+    };
+  },
+});
+
+const hasPageRange = computed(() => Boolean(options.value.page_range?.trim()));
+
+const pageSelectionLabel = computed(() => {
+  if (!hasPageRange.value) {
+    return '点击选择页码';
+  }
+  const parsed = parsePageRange(options.value.page_range ?? '', null);
+  return parsed.error || !parsed.pages.length
+    ? '已设置页码'
+    : `已选 ${parsed.pages.length} 页`;
+});
+
+const pageSelectionTitle = computed(() =>
+  hasPageRange.value ? options.value.page_range ?? '' : '默认打印全部页',
+);
 
 function changeCopies(delta: number): void {
   const next = Math.min(99, Math.max(1, options.value.copies + delta));
@@ -10,15 +43,6 @@ function changeCopies(delta: number): void {
 
 function setOrientation(value: 'portrait' | 'landscape'): void {
   options.value = { ...options.value, orientation: value };
-}
-
-function setPageRange(raw: string): void {
-  // 只保留页码、范围分隔符；留空表示全部页。
-  const cleaned = raw.replace(/[^\d,，、\-\s]/g, '');
-  options.value = {
-    ...options.value,
-    page_range: cleaned.trim() ? cleaned : null,
-  };
 }
 </script>
 
@@ -39,15 +63,21 @@ function setPageRange(raw: string): void {
         </div>
       </label>
 
-      <label class="field">
+      <div class="field page-field">
         <span>页码选择</span>
-        <input
-          type="text"
-          :value="options.page_range ?? ''"
-          placeholder="留空=全部，如 1-3,5"
-          @input="setPageRange(($event.target as HTMLInputElement).value)"
-        />
-      </label>
+        <button
+          type="button"
+          class="page-picker-button"
+          :title="pageSelectionTitle"
+          @click="pagePickerOpen = true"
+        >
+          <AppIcon name="pages" :size="15" />
+          <span class="page-picker-text">{{ pageSelectionLabel }}</span>
+          <span class="page-picker-badge" :class="{ muted: hasPageRange }">
+            {{ hasPageRange ? '修改' : '全部' }}
+          </span>
+        </button>
+      </div>
 
       <div class="field">
         <span>打印方向</span>
@@ -78,6 +108,13 @@ function setPageRange(raw: string): void {
       </label>
     </div>
   </section>
+
+  <PagePickerModal
+    v-model="pageRange"
+    :open="pagePickerOpen"
+    :file="file"
+    @close="pagePickerOpen = false"
+  />
 </template>
 
 <style scoped>
@@ -151,6 +188,95 @@ function setPageRange(raw: string): void {
 .field select:focus,
 .field input:focus {
   border-color: #9fc8fb;
+}
+
+.page-picker-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border: 1.5px solid #e0ebf7;
+  border-radius: 7px;
+  background: #fbfdff;
+  color: #1d3853;
+  font-size: 13px;
+  text-align: left;
+}
+
+.page-picker-button:hover {
+  border-color: #9fc8fb;
+  background: #f5faff;
+}
+
+.page-picker-button > svg {
+  flex: none;
+  color: #2f7cf6;
+}
+
+.page-picker-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-picker-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #eef5ff;
+  color: #2f7cf6;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.page-picker-badge.muted {
+  background: #f2f6fb;
+  color: #7f97b0;
+}
+
+/* 页码按钮所在格子较窄时，只压缩这个按钮，保持其他参数布局不变。 */
+.page-field {
+  container-type: inline-size;
+}
+
+@container (max-width: 175px) {
+  .page-picker-button {
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .page-picker-badge {
+    display: none;
+  }
+
+  .page-picker-text {
+    font-size: 12px;
+  }
+}
+
+@container (max-width: 130px) {
+  .page-picker-button {
+    gap: 4px;
+    padding: 0 5px;
+  }
+
+  .page-picker-button > svg {
+    display: none;
+  }
+
+  .page-picker-text {
+    font-size: 11px;
+  }
+}
+
+@container (max-width: 100px) {
+  .page-picker-button {
+    padding: 0 3px;
+  }
 }
 
 .stepper {
