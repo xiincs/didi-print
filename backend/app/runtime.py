@@ -16,6 +16,7 @@ from app.content.poem import PoemService
 from app.content.search import DeepSeekPoemSearch, PoemSearchService
 from app.content.studio import ContentStudio
 from app.docpipe.service import DocPipeline
+from app.imagepipe.analysis_service import ImageAnalysisService
 from app.imagepipe.pipeline import ImagePipeline
 from app.ingest.service import IngestService
 from app.paths import ensure_runtime_dirs
@@ -58,6 +59,9 @@ class AppRuntime:
             settings, self.printer_backend, self.job_repo, self.file_repo
         )
         self.ingest_service = IngestService(settings, self.file_repo)
+        self.image_analysis = ImageAnalysisService(
+            settings, self.file_repo, on_analyzed=self._on_image_analyzed
+        )
         self.doc_pipeline = DocPipeline(settings)
         self.image_pipeline = ImagePipeline(settings)
         self.print_pipeline = PrintPipeline(
@@ -109,6 +113,7 @@ class AppRuntime:
 
     async def stop(self) -> None:
         self.watcher.stop()
+        self.image_analysis.shutdown()
         self.db.close()
         logger.info("滴滴打印后端已停止")
 
@@ -139,6 +144,12 @@ class AppRuntime:
     def _on_file_ingested(self, result) -> None:
         summary = FileSummary.from_record(result.record)
         self.events.publish_threadsafe(self.file_event(summary, duplicate=result.duplicate))
+        if result.record.kind.value == "image":
+            self.image_analysis.schedule(result.record.id)
+
+    def _on_image_analyzed(self, file_id: str) -> None:
+        # 前端收到后刷新文件列表，让“建议看看”小点及时出现。
+        self.events.publish_threadsafe({"type": "file.updated", "file_id": file_id})
 
     def health(self) -> dict:
         db_ok = self.db.healthy()

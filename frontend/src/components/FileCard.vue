@@ -47,6 +47,13 @@ const sizeText = computed(() => {
     <span v-if="props.selected" class="selected-mark">
       <AppIcon name="check" :size="14" />
     </span>
+    <span
+      v-if="props.file.kind === 'image' && props.file.image?.needs_attention"
+      class="attention-mark"
+      title="这张图片建议看看"
+    >
+      !
+    </span>
     <span class="thumb">
       <img
         v-if="canShowThumbnail"
@@ -110,6 +117,23 @@ const sizeText = computed(() => {
   place-items: center;
   color: #fff;
   background: #2f7cf6;
+}
+
+.attention-mark {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #e8a33a;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
 }
 
 .thumb {

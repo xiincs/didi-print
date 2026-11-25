@@ -3,6 +3,17 @@ export interface FilePages {
   kind: string;
 }
 
+export interface ImageSummary {
+  analyzed: boolean;
+  needs_attention: boolean;
+  issue_count: number;
+  confirm_count: number;
+  page_count: number | null;
+  mode: 'auto' | 'original';
+  summary: string;
+  revision: string;
+}
+
 export interface FileItem {
   id: string;
   name: string;
@@ -13,6 +24,45 @@ export interface FileItem {
   status: string;
   thumbnail_url: string;
   group_key?: string | null;
+  image?: ImageSummary | null;
+}
+
+export interface ImageIssue {
+  code: string;
+  severity: 'notice' | 'confirm';
+  message: string;
+}
+
+export interface ImageReport {
+  file_id: string;
+  analyzed: boolean;
+  doc_type: 'document' | 'photo';
+  width: number;
+  height: number;
+  blur_score: number | null;
+  brightness: number;
+  page_count: number;
+  mode: 'auto' | 'original';
+  rotation: number;
+  crop: boolean;
+  split: boolean;
+  split_available: boolean;
+  revision: string;
+  actions: string[];
+  issues: ImageIssue[];
+  needs_attention: boolean;
+  suggested: {
+    crop: boolean;
+    split: boolean;
+    rotation: number;
+  };
+}
+
+export interface ImageAdjustmentPatch {
+  mode?: 'auto' | 'original';
+  rotation?: 0 | 90 | 180 | 270;
+  crop?: 'auto' | 'none';
+  split?: 'auto' | 'always' | 'never';
 }
 
 export interface WechatSession {

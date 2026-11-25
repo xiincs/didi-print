@@ -9,7 +9,13 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.printing.base import PrintOptions
 from app.printing.prepare import PrintPrepareError
-from app.storage.models import FileRecord, FileStatus, PrintJobRecord, PrintJobStatus
+from app.storage.models import (
+    FileKind,
+    FileRecord,
+    FileStatus,
+    PrintJobRecord,
+    PrintJobStatus,
+)
 from app.web.deps import RuntimeDep
 from app.web.schemas import (
     PrintDirectRequest,
@@ -38,6 +44,12 @@ def _load_records(runtime: RuntimeDep, file_ids: list[str]) -> list[FileRecord]:
                 status_code=409,
                 detail=f"“{record.display_name}”现在不能打印，请重新放入文件。",
             )
+        if record.kind is FileKind.IMAGE:
+            # 打印前确保分析结果和逐张调整已落库，打印流水线只读取结果。
+            runtime.image_analysis.analyze(record.id)
+            refreshed = runtime.file_repo.get(record.id)
+            if refreshed is not None:
+                record = refreshed
         records.append(record)
     return records
 

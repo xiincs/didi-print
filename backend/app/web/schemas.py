@@ -3,12 +3,26 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.content.models import CustomDocument, PoemOptions, PoemSearchHit
+from app.imagepipe.adjust import ImageAdjustment
+from app.imagepipe.analysis import ImageReport, image_revision
 from app.printing.base import PrinterCapabilities, PrinterStatus, PrintOptions
 from app.storage.models import ChatMessageRecord, FileRecord, PrintJobRecord
+
+
+class ImageSummaryOut(BaseModel):
+    analyzed: bool = True
+    needs_attention: bool = False
+    issue_count: int = 0
+    confirm_count: int = 0
+    page_count: int | None = None
+    mode: Literal["auto", "original"] = "auto"
+    summary: str = ""
+    revision: str = ""
 
 
 class FileOut(BaseModel):
@@ -22,10 +36,44 @@ class FileOut(BaseModel):
     thumbnail_url: str
     # 微信图片的会话哈希（opaque），用于前端把同一会话的连续图片归组。
     group_key: str | None = None
+    # 图片自动分析摘要；文档为 None。
+    image: ImageSummaryOut | None = None
 
     @classmethod
     def from_record(cls, record: FileRecord) -> FileOut:
         session = record.meta.get("wechat_session")
+        report = (
+            ImageReport.from_dict(record.meta.get("image_report"))
+            if isinstance(record.meta.get("image_report"), dict)
+            else None
+        )
+        adjustment = ImageAdjustment.from_meta(record.meta)
+        image: ImageSummaryOut | None = None
+        if record.kind.value == "image" and report is not None:
+            needs_attention = report.needs_attention
+            if adjustment.mode == "original":
+                summary = "按原图打印"
+            elif needs_attention:
+                summary = "已自动优化，有地方建议看看"
+            else:
+                summary = "已自动优化"
+            confirm_count = sum(
+                1 for issue in report.issues if issue.severity == "confirm"
+            )
+            image = ImageSummaryOut(
+                analyzed=True,
+                needs_attention=needs_attention,
+                issue_count=len(report.issues),
+                confirm_count=confirm_count,
+                page_count=record.page_count or (2 if report.suggested_split else 1),
+                mode="original" if adjustment.mode == "original" else "auto",
+                summary=summary,
+                revision=image_revision(
+                    record.sha256,
+                    record.meta.get("image_report"),
+                    adjustment.to_dict(),
+                ),
+            )
         return cls(
             id=record.id,
             name=record.display_name,
@@ -36,7 +84,43 @@ class FileOut(BaseModel):
             status=record.status.value,
             thumbnail_url=f"/api/files/{record.id}/thumbnail",
             group_key=session if isinstance(session, str) and session else None,
+            image=image,
         )
+
+
+class ImageIssueOut(BaseModel):
+    code: str
+    severity: Literal["notice", "confirm"] = "notice"
+    message: str
+
+
+class ImageReportOut(BaseModel):
+    file_id: str
+    analyzed: bool = False
+    doc_type: str = "photo"
+    width: int = 0
+    height: int = 0
+    blur_score: float | None = None
+    brightness: float = 0
+    page_count: int = 1
+    mode: Literal["auto", "original"] = "auto"
+    rotation: int = 0
+    crop: bool = False
+    split: bool = False
+    # 没有检测到中缝时，宽横图仍允许手动拆成两页。
+    split_available: bool = False
+    revision: str = ""
+    actions: list[str] = Field(default_factory=list)
+    issues: list[ImageIssueOut] = Field(default_factory=list)
+    needs_attention: bool = False
+    suggested: dict[str, Any] = Field(default_factory=dict)
+
+
+class ImageAdjustmentIn(BaseModel):
+    mode: Literal["auto", "original"] | None = None
+    rotation: Literal[0, 90, 180, 270] | None = None
+    crop: Literal["auto", "none"] | None = None
+    split: Literal["auto", "always", "never"] | None = None
 
 
 class FileListOut(BaseModel):

@@ -13,6 +13,7 @@ import type {
 
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
+let fileRefreshTimer: number | null = null;
 
 function localId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -323,8 +324,23 @@ export const useAppStore = defineStore('app', {
         try {
           const payload = JSON.parse(event.data as string) as { type?: string };
           if (payload.type === 'file.ingested') {
-            void this.loadFiles();
-            void this.loadWechatSessions();
+            if (fileRefreshTimer !== null) {
+              window.clearTimeout(fileRefreshTimer);
+            }
+            fileRefreshTimer = window.setTimeout(() => {
+              fileRefreshTimer = null;
+              void this.loadFiles();
+              void this.loadWechatSessions();
+            }, 250);
+          } else if (payload.type === 'file.updated') {
+            // 图片分析完成/调整变化：只刷新文件列表，让缩略图和状态点更新。
+            if (fileRefreshTimer !== null) {
+              window.clearTimeout(fileRefreshTimer);
+            }
+            fileRefreshTimer = window.setTimeout(() => {
+              fileRefreshTimer = null;
+              void this.loadFiles();
+            }, 250);
           }
         } catch {
           // 忽略非 JSON 消息
@@ -336,6 +352,10 @@ export const useAppStore = defineStore('app', {
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
+      }
+      if (fileRefreshTimer !== null) {
+        window.clearTimeout(fileRefreshTimer);
+        fileRefreshTimer = null;
       }
       socket?.close();
       socket = null;

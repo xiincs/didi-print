@@ -174,6 +174,22 @@ class FileRepository:
                 entry["image_count"] += 1
         return list(sessions.values())
 
+    def patch_meta(self, file_id: str, **updates: Any) -> dict[str, Any] | None:
+        """合并少量 meta 字段（图片分析报告、单张调整设置等）。"""
+        with self.db.lock, self.db.connection:
+            row = self.db.connection.execute(
+                "SELECT meta_json FROM files WHERE id = ?", (file_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            meta = _load(row["meta_json"])
+            meta.update(updates)
+            self.db.connection.execute(
+                "UPDATE files SET meta_json = ?, updated_at = ? WHERE id = ?",
+                (_dump(meta), to_iso(utcnow()), file_id),
+            )
+        return meta
+
     def set_status(
         self,
         file_id: str,

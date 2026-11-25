@@ -1,4 +1,4 @@
-"""本地图片质量评估：模糊、过暗、有效 DPI。不上传图片。"""
+"""本地图片质量评估：模糊、过暗。不上传图片。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from app.imagepipe.enhance import open_image
 class QualityReport:
     width: int
     height: int
-    effective_dpi: float
     blur_score: float | None
     brightness: float
     warnings: list[str] = field(default_factory=list)
@@ -40,17 +39,14 @@ def _blur_score(image: Image.Image) -> float | None:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
-def assess_image(path: Path, *, content_width_mm: float = 190.0) -> QualityReport:
+def assess_image(path: Path) -> QualityReport:
     image = open_image(path)
     width, height = image.size
-    effective_dpi = width / (content_width_mm / 25.4) if content_width_mm > 0 else 0.0
     blur = _blur_score(image)
     gray = image.convert("L")
     brightness = ImageStat.Stat(gray).mean[0] if width * height else 0.0
 
     warnings: list[str] = []
-    if effective_dpi < 150:
-        warnings.append("图片分辨率偏低，打印到 A4 可能看不清，建议请老师发原图或重新拍照。")
     if blur is not None and blur < 70:
         warnings.append("这张照片可能有点模糊，建议重拍或先预览确认。")
     if brightness < 55:
@@ -60,7 +56,6 @@ def assess_image(path: Path, *, content_width_mm: float = 190.0) -> QualityRepor
     return QualityReport(
         width=width,
         height=height,
-        effective_dpi=round(effective_dpi, 1),
         blur_score=round(blur, 1) if blur is not None else None,
         brightness=round(brightness, 1),
         warnings=warnings,

@@ -84,7 +84,7 @@ function submit(): void {
           </header>
 
           <div class="preview-shell">
-            <FilePreview :file="file ?? undefined" />
+            <FilePreview :file="file ?? undefined" :allow-adjust="false" />
           </div>
 
           <PrintOptionsPanel v-model="options" :file="file" />

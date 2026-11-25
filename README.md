@@ -5,7 +5,7 @@
 - 需求规格：[docs/requirements.md](docs/requirements.md)
 - 界面原型：[docs/原型图-v1.png](docs/原型图-v1.png)
 - 开发交接：[docs/handoff.md](docs/handoff.md)（下轮 UI/功能/本机检查清单）
-- 当前阶段：**M1 骨架 + 打印主链路已通 Mock + 定制打印 Agent 可用**
+- 当前阶段：**M1 骨架 + 打印主链路已通 Mock + 定制打印 Agent 可用 + 图片智能整理**
 
 ## 关键决策
 
@@ -17,6 +17,7 @@
 | 前端 | **Vue 3 + Vite + TypeScript** | 同一套页面用于 Electron 大屏和手机局域网浏览器 |
 | 数据 | SQLite + 本地文件目录 | 作业文件不出局域网 |
 | 文档转换 | Word COM（开发机）/ LibreOffice portable（家里） | 不依赖 WPS 会员 |
+| 图片整理 | 本地 OpenCV 分析 + 自动摆正/裁纸/去阴影/拆双页 | 图片不出内网；预览即最终打印页面 |
 | 打印 | Mock 后端 + SumatraPDF/Windows 队列 | 开发机无打印机，先模拟验收 |
 
 ### 运行拓扑
@@ -129,10 +130,44 @@ npm run dev:web        # 只启动前端
 npm run dev:backend    # 手动启动后端（调试 API）
 npm run build          # 构建前端并编译 Electron 主进程
 npm run build:backend  # PyInstaller 构建 onedir 后端（需安装 .[packaging]）
-npm run dist           # electron-builder 打包（需先构建 PyInstaller 后端）
+npm run dist           # 前端 + Electron + PyInstaller + NSIS 安装包
 ```
 
-### 3. 仅浏览器调试
+### 3. 打包 Windows 安装包
+
+首次打包先安装 PyInstaller：
+
+```powershell
+cd backend
+.\.venv\Scripts\python -m pip install -e ".[packaging]"
+cd ..
+```
+
+然后一条命令完成全部产物：
+
+```powershell
+npm run dist
+```
+
+产物：
+
+- `release\滴滴打印-0.1.0-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
+- `release\win-unpacked\滴滴打印.exe`：免安装版；双击后 Electron 自动启动内置后端并打开界面
+- `release\win-unpacked\resources\backend\didi-print-backend.exe`：PyInstaller onedir 后端
+
+打包后的启动关系：
+
+```text
+双击 滴滴打印.exe
+  └─ Electron 主进程
+       ├─ 启动 resources\backend\didi-print-backend.exe（端口 8080）
+       ├─ 等待 /healthz 就绪
+       └─ 打开 http://127.0.0.1:8080/（前端静态文件由后端托管）
+```
+
+数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。默认仍是 `print.backend=mock`；接真实打印机需要在配置里改成 `windows` 并准备 SumatraPDF/LibreOffice（见后文“尚未接入”）。
+
+### 4. 仅浏览器调试
 
 ```powershell
 npm run build:web      # 或 npm run dev:web
@@ -160,22 +195,27 @@ npm run build:web      # 或 npm run dev:web
 - **打印主链路**：PDF/图片/Word → 单一 PDF（PyMuPDF 合并、页码、横竖向）→ Mock 提交 + 落库 + 幂等。
 - **定制打印 Agent**：自然语言 → 通用结构化文档（文本/拼音/列表/表格/田字格/分页）→ Edge PDF 预览 → 打印；支持多轮修改。
 - DeepSeek **Search API**（`POST /v1/tools/search`）联网检索已实测；注意 PydanticAI `WebSearch` 与 DeepSeek Chat 接口不兼容。
-- 微信目录探测、稳定检测、入库去重、`.dat` 明确拒绝与引导。
-- 图片质量评估/温和增强/A4 PDF、文档转换后端、古诗注音模板与 Edge PDF 渲染。
+- 微信目录探测、稳定检测、入库去重；微信 4.x 图片 `.dat` 解码（V1/V2，密钥本地推导）与图片会话接收名单。
+- **图片智能整理**：本地分析纸张边界、倾斜、双页、阴影和清晰度；自动摆正、裁到纸边、白底黑字（去灰底/阴影/浅色横线）、拆双页，并按 A4 排版；预览默认显示最终打印页面，可切原图；支持逐张“用原图/转一下/拆分/不裁边”；模糊或过暗的图片在打印前要求确认；后台分析完成后通过 WebSocket 刷新文件卡片。
+- 文档转换后端、古诗注音模板与 Edge PDF 渲染。
 - Vue 3 大屏/手机响应式页面：首页按原型重排（固定视口、模块内滚动）、新增“定制打印”第二页；切图素材在 `frontend/src/assets/proto/`。
-- 后端 36 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
+- 后端 72 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
+- Electron 打包：`npm run dist` 产出 NSIS 安装包；双击启动时 Electron 自动拉起内置后端（2026-11-25 实测）。
 
 尚未验证 / 未接通：
 
 - 真实 HP 打印机、Windows 打印队列（SumatraPDF）、Word/LibreOffice 真实作业版式对比。
-- PIN 配对鉴权尚未接入路由；Electron 安装包尚未实际构建。
-- 微信 `.dat` 解码：在真机样本验证前明确拒绝，不猜测算法。
+- PIN 配对鉴权尚未接入路由。
+- 微信 4.x `.dat` 已实现（V1/V2；`wxgf` 实况照片需本机 ffmpeg 提取静态画面）；3.x 仍未覆盖。
+- 打包版默认 `print.backend=mock`；真实 Windows 打印还需要配置 SumatraPDF/打印机，并准备 LibreOffice（`vendor/` 目前只有说明文件）。
+- 图片检测阈值和双页判定目前用合成样本验证，需用真实作业照片校准；扫描型 PDF 的页级优化、Word/PDF 内嵌图片不修改。
 - 首页/定制打印页的最终视觉仍需按原型逐项人工验收。
 
 下一步（建议顺序）：
 
 1. UI 按 `docs/原型图-v1.png` 逐项验收并微调（用户负责视觉）。
-2. 微信目录/收件箱真实样本联调 + `.dat` 解码验证（M1 技术验证）。
-3. Windows/SumatraPDF + HP 实机验收；Word COM 与 LibreOffice 版式对比。
-4. 定制打印 Agent 质量与费用观察（块类型、超时、失败重试、来源展示）。
-5. PIN 配对、局域网限制、日志/清理、安装与更新。
+2. 微信目录/收件箱真实样本联调：3.x 图片、真实班级群与接收名单回归。
+3. 用真实作业照片校准图片检测阈值（倾斜/阴影/双页误报率）并回归打印样张。
+4. Windows/SumatraPDF + HP 实机验收；Word COM 与 LibreOffice 版式对比。
+5. 定制打印 Agent 质量与费用观察（块类型、超时、失败重试、来源展示）。
+6. PIN 配对、局域网限制、日志/清理、安装与更新。

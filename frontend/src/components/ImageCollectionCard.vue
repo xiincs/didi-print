@@ -8,6 +8,9 @@ const emit = defineEmits<{ open: [] }>();
 
 const count = computed(() => props.images.length);
 const preview = computed(() => [...props.images].slice(-3).reverse());
+const needsAttention = computed(() =>
+  props.images.some((image) => image.image?.needs_attention),
+);
 
 function stackStyle(index: number): Record<string, string> {
   return {
@@ -37,6 +40,13 @@ function hideImage(event: Event): void {
       />
       <span v-if="!preview.length" class="stack-empty">
         <AppIcon name="image" :size="30" />
+      </span>
+      <span
+        v-if="needsAttention"
+        class="attention-mark"
+        title="这批图片里有需要看看的"
+      >
+        !
       </span>
       <span class="count-badge">{{ count }} 张</span>
     </span>
@@ -95,6 +105,23 @@ function hideImage(event: Event): void {
   display: grid;
   place-items: center;
   color: #8aa0b5;
+}
+
+.attention-mark {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 20;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #e8a33a;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
 }
 
 .count-badge {

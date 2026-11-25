@@ -53,9 +53,14 @@ image:
   margin_mm: 10
   max_long_edge_px: 3000      # 低配电脑先降采样
   enhance: true
+  auto_optimize: true         # 自动摆正/裁纸/去阴影；可随时单张切回原图
   split_two_page: auto        # auto | always | never
   grayscale_for_mono: true
   max_parallel: 1
+  # 横拍单页文档方向难判时，用 DeepSeek 视觉辅助（图片会降采样后上传）；
+  # 不需要联网识别时改成 false，全部图片处理留在本机。
+  vision_assist: true
+  vision_max_edge_px: 1024
 
 agent:
   enabled: true

@@ -6,6 +6,8 @@ import type {
   CustomDocument,
   FileItem,
   FilePages,
+  ImageAdjustmentPatch,
+  ImageReport,
   PoemHit,
   PoemOptions,
   PoemSearchResult,
@@ -122,9 +124,39 @@ export const api = {
     return request<FilePages>(`/api/files/${fileId}/pages`);
   },
 
-  filePageUrl(fileId: string, page: number, width?: number): string {
-    const query = width ? `?width=${width}` : '';
+  filePageUrl(
+    fileId: string,
+    page: number,
+    width?: number,
+    variant?: 'processed' | 'original',
+    revision?: string,
+  ): string {
+    const params = new URLSearchParams();
+    if (width) {
+      params.set('width', String(width));
+    }
+    if (variant) {
+      params.set('variant', variant);
+    }
+    if (revision) {
+      params.set('v', revision);
+    }
+    const query = params.size ? `?${params.toString()}` : '';
     return `/api/files/${fileId}/pages/${page}${query}`;
+  },
+
+  async imageReport(fileId: string): Promise<ImageReport> {
+    return request<ImageReport>(`/api/files/${fileId}/image-report`);
+  },
+
+  async patchImageAdjustment(
+    fileId: string,
+    patch: ImageAdjustmentPatch,
+  ): Promise<ImageReport> {
+    return request<ImageReport>(`/api/files/${fileId}/image-adjustment`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
   },
 
   async systemStatus(): Promise<SystemStatus> {

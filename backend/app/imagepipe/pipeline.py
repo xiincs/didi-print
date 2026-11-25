@@ -1,15 +1,22 @@
-"""图片打印流水线：排序 → 质量检查 → 温和增强 → A4 PDF。"""
+"""图片打印流水线：分析 → 调整 → 多页图片 → A4 PDF。"""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from PIL import Image
+
 from app.config import Settings
-from app.imagepipe.enhance import enhance_mild, open_image, resize_long_edge, save_debug_image
-from app.imagepipe.quality import QualityReport, assess_image
-from app.imagepipe.to_pdf import images_to_pdf
+from app.imagepipe.adjust import (
+    ImageAdjustment,
+    build_plan,
+    pil_pages_to_pdf,
+    render_file_pages,
+)
+from app.imagepipe.analysis import ImageReport, analyze_image, report_from_meta
+from app.imagepipe.enhance import save_debug_image
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +26,36 @@ class ImagePipelineError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ImageInput:
+    path: Path
+    report: ImageReport | None = None
+    adjustment: ImageAdjustment = field(default_factory=ImageAdjustment)
+
+    @classmethod
+    def from_record(cls, path: Path, meta: dict | None) -> ImageInput:
+        return cls(
+            path=path,
+            report=report_from_meta(meta),
+            adjustment=ImageAdjustment.from_meta(meta),
+        )
+
+
+@dataclass(frozen=True)
 class ImageItemResult:
     source: Path
-    report: QualityReport | None
-    processed_path: Path | None = None
+    report: ImageReport | None
+    page_paths: list[Path] = field(default_factory=list)
     error: str | None = None
+    actions: list[str] = field(default_factory=list)
+
+    @property
+    def processed_path(self) -> Path | None:
+        """兼容旧调用：返回第一页处理结果。"""
+        return self.page_paths[0] if self.page_paths else None
+
+    @property
+    def page_count(self) -> int:
+        return len(self.page_paths)
 
 
 @dataclass(frozen=True)
@@ -34,7 +66,7 @@ class ImagePipelineResult:
 
     @property
     def page_count(self) -> int:
-        return sum(1 for item in self.items if item.processed_path is not None)
+        return sum(item.page_count for item in self.items)
 
 
 class ImagePipeline:
@@ -49,64 +81,109 @@ class ImagePipeline:
         grayscale: bool | None = None,
         enhance: bool | None = None,
     ) -> ImagePipelineResult:
-        if not image_paths:
+        """兼容旧调用：默认自动判断，不读取数据库中的调整设置。"""
+        inputs = [ImageInput(path=path) for path in image_paths]
+        return self.process_items(
+            inputs, output_pdf, grayscale=grayscale, enhance=enhance
+        )
+
+    def process_items(
+        self,
+        items: list[ImageInput],
+        output_pdf: Path,
+        *,
+        grayscale: bool | None = None,
+        enhance: bool | None = None,
+    ) -> ImagePipelineResult:
+        if not items:
             raise ImagePipelineError("没有可打印的图片。")
 
         config = self.settings.image
         use_gray = config.grayscale_for_mono if grayscale is None else grayscale
-        use_enhance = config.enhance if enhance is None else enhance
 
         processed_dir = output_pdf.parent / "processed"
         processed_dir.mkdir(parents=True, exist_ok=True)
 
-        items: list[ImageItemResult] = []
-        processed_paths: list[Path] = []
+        results: list[ImageItemResult] = []
+        pages: list[Image.Image] = []
         warnings: list[str] = []
 
-        for index, source in enumerate(image_paths, start=1):
-            try:
-                report = assess_image(source)
-            except Exception as exc:
-                logger.warning("图片读取失败 %s: %s", source.name, exc)
-                items.append(
-                    ImageItemResult(source=source, report=None, error=f"图片打不开：{exc}")
-                )
-                warnings.append(f"{source.name} 无法读取，已跳过。")
-                continue
+        for index, item in enumerate(items, start=1):
+            report = item.report
+            if report is None:
+                try:
+                    report = analyze_image(item.path, self.settings)
+                except Exception:
+                    logger.exception("图片分析失败，按原图处理: %s", item.path)
+                    report = None
+
+            plan = build_plan(report, item.adjustment, self.settings)
+            if enhance is False:
+                plan = replace(plan, enhance=False)
 
             try:
-                image = open_image(source)
-                image = resize_long_edge(image, config.max_long_edge_px)
-                if use_enhance:
-                    image = enhance_mild(image, grayscale=use_gray)
-                elif use_gray:
-                    image = image.convert("L")
-                processed_path = processed_dir / f"{output_pdf.stem}_p{index:02d}.jpg"
-                save_debug_image(image, processed_path)
-                image.close()
-            except Exception as exc:
-                logger.exception("图片处理失败 %s", source)
-                items.append(
-                    ImageItemResult(source=source, report=report, error=f"处理失败：{exc}")
+                rendered = render_file_pages(
+                    item.path,
+                    report,
+                    plan,
+                    max_long_edge=config.max_long_edge_px,
+                    grayscale=use_gray,
                 )
-                warnings.append(f"{source.name} 处理失败，已跳过。")
-                continue
+            except Exception:
+                logger.exception("图片处理失败，按原图处理: %s", item.path)
+                try:
+                    rendered = render_file_pages(
+                        item.path,
+                        None,
+                        build_plan(None, ImageAdjustment(mode="original"), self.settings),
+                        max_long_edge=config.max_long_edge_px,
+                        grayscale=use_gray,
+                    )
+                    warnings.append(f"{item.path.name}：自动调整失败，已按原图打印。")
+                except Exception as exc:
+                    results.append(
+                        ImageItemResult(
+                            source=item.path,
+                            report=report,
+                            error=f"处理失败：{exc}",
+                        )
+                    )
+                    warnings.append(f"{item.path.name} 处理失败，已跳过。")
+                    continue
 
-            items.append(
-                ImageItemResult(source=source, report=report, processed_path=processed_path)
+            page_paths: list[Path] = []
+            for page_index, page in enumerate(rendered, start=1):
+                processed_path = (
+                    processed_dir / f"{output_pdf.stem}_p{index:02d}_{page_index}.jpg"
+                )
+                save_debug_image(page, processed_path)
+                page_paths.append(processed_path)
+                pages.append(page)
+
+            results.append(
+                ImageItemResult(
+                    source=item.path,
+                    report=report,
+                    page_paths=page_paths,
+                    actions=plan.actions,
+                )
             )
-            processed_paths.append(processed_path)
-            warnings.extend(f"{source.name}：{message}" for message in report.warnings)
+            if report is not None:
+                warnings.extend(
+                    f"{item.path.name}：{issue.message}" for issue in report.issues
+                )
 
-        if not processed_paths:
+        if not pages:
             raise ImagePipelineError("这批图片都无法处理，请重新拍照或发送原图。")
 
-        images_to_pdf(
-            processed_paths,
+        pil_pages_to_pdf(
+            pages,
             output_pdf,
             dpi=config.target_dpi,
             margin_mm=config.margin_mm,
             grayscale=use_gray,
         )
-        logger.info("图片合成 PDF: %s (%d 页)", output_pdf, len(processed_paths))
-        return ImagePipelineResult(pdf_path=output_pdf, items=items, warnings=warnings)
+        for page in pages:
+            page.close()
+        logger.info("图片合成 PDF: %s (%d 页)", output_pdf, len(pages))
+        return ImagePipelineResult(pdf_path=output_pdf, items=results, warnings=warnings)

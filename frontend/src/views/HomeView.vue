@@ -6,11 +6,12 @@ import FileCard from '../components/FileCard.vue';
 import FilePreview from '../components/FilePreview.vue';
 import ImageCollectionCard from '../components/ImageCollectionCard.vue';
 import ImageCollectionModal from '../components/ImageCollectionModal.vue';
+import ImageReviewModal from '../components/ImageReviewModal.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
 import LocalFilePrintModal from '../components/LocalFilePrintModal.vue';
 import PrintOptionsPanel from '../components/PrintOptionsPanel.vue';
 import { useAppStore } from '../stores/app';
-import type { FileItem, PrintOptions } from '../types';
+import type { FileItem, ImageReport, PrintOptions } from '../types';
 import mascotArt from '../assets/proto/mascot.png';
 
 const store = useAppStore();
@@ -163,6 +164,97 @@ onBeforeUnmount(() => {
   }
 });
 
+interface PendingPrint {
+  messages: string[];
+  keys: string[];
+  files: FileItem[];
+  run: () => Promise<void>;
+}
+
+const warning = ref<PendingPrint | null>(null);
+const acknowledged = new Set<string>();
+const selectedImageInfo = computed(() => selected.value?.image ?? null);
+
+async function collectConfirmIssues(
+  ids: string[],
+  known: FileItem[] = [],
+): Promise<{ messages: string[]; keys: string[]; files: FileItem[] }> {
+  const messages: string[] = [];
+  const keys: string[] = [];
+  const files: FileItem[] = [];
+  for (const id of ids) {
+    const file =
+      store.files.find((item) => item.id === id) ??
+      known.find((item) => item.id === id) ??
+      collectionImages.value.find((item) => item.id === id);
+    if (!file || file.kind !== 'image') {
+      continue;
+    }
+    let report: ImageReport | null = null;
+    try {
+      report = await api.imageReport(id);
+    } catch {
+      report = null;
+    }
+    if (!report || report.mode !== 'auto') {
+      continue;
+    }
+    const issues = report.issues.filter((issue) => issue.severity === 'confirm');
+    if (!issues.length) {
+      continue;
+    }
+    const key = `${id}:${report.revision}`;
+    if (acknowledged.has(key)) {
+      continue;
+    }
+    files.push(file);
+    keys.push(key);
+    for (const issue of issues) {
+      messages.push(`${file.name}：${issue.message}`);
+    }
+  }
+  return { messages, keys, files };
+}
+
+async function requestPrint(
+  ids: string[],
+  run: () => Promise<void>,
+  known: FileItem[] = [],
+): Promise<void> {
+  const { messages, keys, files } = await collectConfirmIssues(ids, known);
+  if (!messages.length) {
+    await run();
+    return;
+  }
+  warning.value = { messages, keys, files, run };
+}
+
+function closeWarning(): void {
+  warning.value = null;
+}
+
+async function confirmWarning(): Promise<void> {
+  const current = warning.value;
+  if (!current) {
+    return;
+  }
+  for (const key of current.keys) {
+    acknowledged.add(key);
+  }
+  warning.value = null;
+  await current.run();
+}
+
+function reviewWarning(): void {
+  const current = warning.value;
+  if (!current) {
+    return;
+  }
+  const files = [...current.files];
+  warning.value = null;
+  openReview(files);
+}
+
 async function primaryAction(): Promise<void> {
   const target = selected.value;
   if (!target || busy.value) {
@@ -173,12 +265,48 @@ async function primaryAction(): Promise<void> {
     paper: 'A4',
     page_range: options.value.page_range?.trim() || null,
   };
-  const error = await store.printFiles([target.id], printOptions);
-  showToast(error ?? '已开始打印', error ? 'error' : 'success');
+  await requestPrint(
+    [target.id],
+    async () => {
+      const error = await store.printFiles([target.id], printOptions);
+      showToast(error ?? '已开始打印', error ? 'error' : 'success');
+    },
+    [target],
+  );
 }
 
 const collectionImages = ref<FileItem[]>([]);
 const collectionOpen = computed(() => collectionImages.value.length > 0);
+
+const reviewFiles = ref<FileItem[]>([]);
+const reviewOpen = computed(() => reviewFiles.value.length > 0);
+
+function openReview(files: FileItem[]): void {
+  const images = files.filter((file) => file.kind === 'image');
+  if (images.length) {
+    reviewFiles.value = images;
+  }
+}
+
+function closeReview(): void {
+  reviewFiles.value = [];
+}
+
+async function onReviewChanged(): Promise<void> {
+  await store.loadFiles();
+}
+
+function openSelectedReview(): void {
+  if (selected.value) {
+    openReview([selected.value]);
+  }
+}
+
+function reviewCollection(): void {
+  const files = [...collectionImages.value];
+  closeCollection();
+  openReview(files);
+}
 const collectionAccepted = computed(() => {
   const key = collectionImages.value[0]?.group_key;
   return Boolean(key && store.acceptedSessions.includes(key));
@@ -266,11 +394,17 @@ async function printLocalFile(printOptions: PrintOptions): Promise<void> {
     paper: 'A4',
     page_range: printOptions.page_range?.trim() || null,
   };
-  const error = await store.printFiles([target.id], options);
-  if (!error) {
-    localFile.value = null;
-  }
-  showToast(error ?? '已开始打印', error ? 'error' : 'success');
+  await requestPrint(
+    [target.id],
+    async () => {
+      const error = await store.printFiles([target.id], options);
+      if (!error) {
+        localFile.value = null;
+      }
+      showToast(error ?? '已开始打印', error ? 'error' : 'success');
+    },
+    [target],
+  );
 }
 
 async function printCollection(ids: string[]): Promise<void> {
@@ -282,11 +416,17 @@ async function printCollection(ids: string[]): Promise<void> {
     paper: 'A4',
     page_range: null,
   };
-  const error = await store.printFiles(ids, printOptions);
-  if (!error) {
-    closeCollection();
-  }
-  showToast(error ?? '已开始打印', error ? 'error' : 'success');
+  await requestPrint(
+    ids,
+    async () => {
+      const error = await store.printFiles(ids, printOptions);
+      if (!error) {
+        closeCollection();
+      }
+      showToast(error ?? '已开始打印', error ? 'error' : 'success');
+    },
+    collectionImages.value,
+  );
 }
 </script>
 
@@ -381,7 +521,11 @@ async function printCollection(ids: string[]): Promise<void> {
         </button>
       </div>
 
-      <FilePreview :file="selected" />
+      <FilePreview
+        :file="selected"
+        @adjust="openSelectedReview"
+        @changed="onReviewChanged"
+      />
     </section>
 
     <section class="lower-grid">
@@ -394,7 +538,11 @@ async function printCollection(ids: string[]): Promise<void> {
           </span>
           <div>
             <h2>{{ ready ? '准备就绪！' : '准备打印' }}</h2>
-            <p>{{ ready ? '点击后直接发送到打印机' : '选好文件和参数后，点这里开始打印' }}</p>
+            <p v-if="selectedImageInfo">
+              {{ selectedImageInfo.summary
+              }}<template v-if="selectedImageInfo.mode === 'auto'"> · A4 黑白</template>
+            </p>
+            <p v-else>{{ ready ? '点击后直接发送到打印机' : '选好文件和参数后，点这里开始打印' }}</p>
           </div>
         </div>
 
@@ -413,6 +561,7 @@ async function printCollection(ids: string[]): Promise<void> {
       :accepted="collectionAccepted"
       @close="closeCollection"
       @print="printCollection"
+      @review="reviewCollection"
       @toggle-accept="toggleCollectionAccept"
     />
 
@@ -423,6 +572,43 @@ async function printCollection(ids: string[]): Promise<void> {
       @close="closeLocalFile"
       @print="printLocalFile"
     />
+
+    <ImageReviewModal
+      :open="reviewOpen"
+      :files="reviewFiles"
+      :busy="busy"
+      @close="closeReview"
+      @changed="onReviewChanged"
+    />
+
+    <Teleport to="body">
+      <Transition name="warning-fade">
+        <div v-if="warning" class="warning-overlay" @click.self="closeWarning">
+          <section class="warning-modal" role="dialog" aria-modal="true" aria-label="打印前确认">
+            <h2>打印前看一眼</h2>
+            <p class="warning-sub">
+              有 {{ warning.messages.length }} 处可能影响打印效果：
+            </p>
+            <ul class="warning-list">
+              <li v-for="(message, index) in warning.messages" :key="index">
+                {{ message }}
+              </li>
+            </ul>
+            <footer class="warning-actions">
+              <button type="button" class="warning-ghost" @click="closeWarning">
+                取消
+              </button>
+              <button type="button" class="warning-ghost" @click="reviewWarning">
+                先看看
+              </button>
+              <button type="button" class="warning-print" @click="confirmWarning">
+                仍然打印
+              </button>
+            </footer>
+          </section>
+        </div>
+      </Transition>
+    </Teleport>
 
     <Transition name="toast">
       <div v-if="toast" class="toast" :class="toast.tone" role="status" aria-live="polite">
@@ -764,6 +950,87 @@ async function printCollection(ids: string[]): Promise<void> {
   margin: 4px 0 0;
   font-size: 12.5px;
   color: #6f8aa6;
+}
+
+.warning-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(16, 42, 72, 0.46);
+  backdrop-filter: blur(2px);
+}
+
+.warning-modal {
+  width: min(520px, 92vw);
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: #fbfdff;
+  box-shadow: 0 24px 70px rgba(12, 45, 90, 0.3);
+}
+
+.warning-modal h2 {
+  margin: 0;
+  font-size: 20px;
+  color: #143253;
+}
+
+.warning-sub {
+  margin: 6px 0 10px;
+  font-size: 12.5px;
+  color: #7089a3;
+}
+
+.warning-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 220px;
+  overflow-y: auto;
+  color: #5f4a26;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.warning-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.warning-ghost {
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid #dce8f6;
+  border-radius: 8px;
+  background: #fff;
+  color: #5f7f9f;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.warning-print {
+  height: 38px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 8px;
+  background: #e8a33a;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.warning-fade-enter-active,
+.warning-fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.warning-fade-enter-from,
+.warning-fade-leave-to {
+  opacity: 0;
 }
 
 .toast {

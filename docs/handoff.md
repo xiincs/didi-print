@@ -141,7 +141,8 @@ Remove-Item -Recurse -Force backend\data
 | 规则兜底 + 确认令牌状态机 | 可用，23 个测试覆盖 | `agent/rules.py`、`agent/state.py`、`agent/service.py` |
 | 文件类型白名单、SHA-256 去重、工作区入库 | 可用 | `backend/app/ingest/` |
 | 微信目录探测/稳定检测/收件箱监听 | 服务已实现，默认不启动 | `backend/app/watcher/` |
-| 图片质量评估、温和增强、A4 PDF | 可用 | `backend/app/imagepipe/` |
+| 图片智能检测与调整 | 可用；纸张边界/倾斜/双页/阴影 → 自动摆正/裁边/白底黑字/拆页；横拍单页可选 DeepSeek 视觉辅助判断方向和裁边（`image.vision_assist`）；预览即最终 A4 页面；逐张可改 | `imagepipe/analysis.py`、`adjust.py`、`analysis_service.py`、`vision.py` |
+| 图片检查单与打印确认 | 可用；用原图/转一下/拆分/不裁边；模糊/过暗图片打印前确认一次；批量操作 | `ImageReviewModal.vue`、`FilePreview.vue`、`HomeView.vue` |
 | 古诗拼音校正、注音 HTML、Edge → PDF | 已实测渲染成功 | `backend/app/content/`、`renderer/` |
 | Mock 打印后端、任务落库、取消 | 可用（通过脚本验证） | `backend/app/printing/` |
 | **打印主链路**：多文件 → 单一 PDF → Mock 提交 | 可用；PDF 合并/图片合成/Word 转换/页码/横竖向 | `printing/prepare.py`、`web/routes/print_jobs.py` |
@@ -152,19 +153,19 @@ Remove-Item -Recurse -Force backend\data
 | Vue 大屏/手机响应式页面 | 可构建，桌面/窄屏已截图检查 | `frontend/src/` |
 | Electron 主进程/preload、单实例、托管后端 | 编译通过；GUI 运行未正式验收 | `electron/main.ts` |
 | 演示数据/模拟打印脚本 | 可用 | `scripts/seed-demo.py`、`scripts/mock-print-demo.py` |
-| PyInstaller 构建脚本/electron-builder 配置 | 骨架；未实际打包 | `scripts/build-backend.ps1`、`electron-builder.yml` |
+| PyInstaller + electron-builder 打包 | 已实测；`npm run dist` 产出 NSIS 安装包与免安装版，双击自动拉起后端 | `scripts/build-backend.ps1`、`electron-builder.yml` |
 
 ### 2.2 明确未完成（不要误判为 bug）
 
 1. **真实 Windows/SumatraPDF 打印未验收**：主链路已通 Mock；Windows 后端仍需 SumatraPDF 与真实打印机。
 2. **微信监听默认关闭**：开发骨架为安全起见不自动扫描真实微信目录。要测需 `$env:DIDI_PRINT_WATCH="1"`。
-3. **微信 `.dat` 解码**：4.x V1/V2 已实现并缓存密钥（提交 486ff6b）；仍缺 3.x 真机样本与 `wxgf`（实况/表情）支持。
+3. **微信 `.dat` 解码**：4.x V1/V2 已实现并缓存密钥（提交 486ff6b）；`wxgf` 实况照片通过 ffmpeg 取第一帧（2026-11-26 实测）；仍缺 3.x 真机样本。
 4. **DeepSeek 联网搜索已走独立 Search API**（`POST /v1/tools/search`，2026-11-24 实测成功）；注意 PydanticAI 的 `WebSearch` 能力与 DeepSeek 的 OpenAI Chat 接口不兼容（需要 Responses API），不要再回到那条路径。
 5. **PIN 配对未接入路由**：`web/auth.py` 只是服务骨架；当前仅靠 `lan_only` 限制访问。
 6. **真实 HP 打印机/Windows 队列未验收**：`printing/windows.py` 需要 SumatraPDF，尚未提交真实打印。
-7. **Electron 安装包未构建**：PyInstaller 后端和 NSIS 安装包都没有实际跑过。
+7. **Electron 安装包已构建**：2026-11-25 实测 `npm run dist` 与免安装版启动；仍缺代码签名与真实打印机配置。
 8. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
-9. **图片透视矫正/去阴影/双页拆分未实现**：目前只有方向、降采样、温和对比度/灰度。
+9. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
 10. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
 
 ---
@@ -175,7 +176,7 @@ Remove-Item -Recurse -Force backend\data
 cd E:\Projects202611\didi-print\backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：56 passed（当前基线；后续增加测试数量会变化）
+# 期望：72 passed（当前基线；后续增加测试数量会变化）
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -206,6 +207,9 @@ Invoke-RestMethod http://127.0.0.1:8080/api/printers
 - [ ] Hero：问候语、三步卡片、打印机插画、背景渐变比例
 - [ ] 文件区：最近/文档/图片/其他 tab、搜索框、卡片缩略图、选中蓝框+勾、文件名省略号
 - [ ] PDF/图片缩略图可见；Word 卡片显示“W”占位；缩略图延迟加载是否可接受
+- [ ] 图片预览默认显示最终 A4 页面；右上角“优化后/原图”可切换；下方显示“已摆正 · 裁到纸边”等动作和“调整 ›”
+- [ ] 图片集卡片有琥珀色“!”表示有建议看看的图片；图片检查单可逐张用原图/转一下/拆分/不裁边
+- [ ] 低质量图片点“开始打印”弹一次“打印前看一眼”，可“先看看”或“仍然打印”
 - [ ] 预览区：选中 PDF/图片后显示；Word 显示“转换后可见”；空状态文案
 - [ ] 打印参数：份数步进、纸张/颜色/单双面/缩放；Mock 下“不支持彩色/双面”提示
 - [ ] 动作卡：无文件时按钮禁用；有文件时“开始打印”；确认态变绿并显示文件/设置
@@ -273,6 +277,11 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 文件/设置改变后旧确认令牌失效，再“确认”应提示过期
 - [ ] 对话历史在 `/api/chat/history` 和页面刷新后仍存在
 - [ ] `/api/files/{id}/thumbnail`：PDF/图片 200；Word 409 且提示转换后可见
+- [ ] `GET /api/files/{id}/image-report` 返回分析结果、actions、page_count、revision
+- [ ] `PATCH /api/files/{id}/image-adjustment` 改 mode/rotation/crop/split 后，页数和预览同步更新
+- [ ] 双页图片默认拆成两页并打印为两页；关掉拆分后打印为一页
+- [ ] 模糊/过暗图片在打印前触发一次确认；确认后仍可打印
+- [ ] 预览“原图”与“优化后”不同；用原图后卡片摘要变“按原图打印”
 - [ ] 设置页「接收来源」勾选一个会话并保存后，`GET /api/files` 只返回该会话图片和文档；首页横幅显示折叠张数；`include_all_images=true` 恢复全部；聊天“打印最新”与页面列表一致
 - [ ] 首页“浏览更多文件…”能打开系统文件对话框；选本机 PDF/图片后弹窗预览正常并可直接打印；不支持的类型给出中文提示
 - [ ] 打印记录页能看到 `mock-print-demo.py` 生成的 submitted/failed 任务
@@ -353,7 +362,7 @@ cd backend
 - `backend/app/storage/`：SQLite schema、文件/任务/消息仓储。
 - `backend/app/ingest/`：白名单/魔数校验、SHA-256 去重、工作区复制。
 - `backend/app/watcher/`：微信目录探测、稳定检测、收件箱、事件 → 入库；`.dat` 明确拒绝。
-- `backend/app/imagepipe/`：质量评估、温和增强、A4 PDF 合成。
+- `backend/app/imagepipe/`：`analysis.py` 纸张边界/倾斜/双页/光照分析；`adjust.py` 调整计划、透视裁纸、双页拆分、白底黑字（背景估计 + 软阈值，去灰底/阴影/浅色横线）、A4 排版；`analysis_service.py` 后台分析、报告落库与 `file.updated` 事件；`pipeline.py` 打印合成。
 - `backend/app/docpipe/`：Word COM / LibreOffice / Remote / Mock 转换，PDF 分析。
 - `backend/app/content/`：古诗搜索（PydanticAI WebSearch）、拼音校正、注音模板、缓存。
 - `backend/app/renderer/`：Jinja2 模板、Edge `--print-to-pdf`、PyMuPDF 缩略图。
@@ -370,7 +379,10 @@ cd backend
 - `frontend/src/views/ContentView.vue`：定制打印第二页（Agent 对话、文档预览、打印参数）。
 - `frontend/src/stores/app.ts`：文件、状态、消息、任务、WebSocket、打印确认动作。
 - `frontend/src/api/client.ts`：REST 客户端与错误中文转换。
-- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、StatusBar（CommandBar 已不在首页使用）。
+- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、StatusBar（CommandBar 已不在首页使用）、`ImageReviewModal`（图片检查单：用原图/转一下/拆分/不裁边）。
+- `frontend/src/components/FilePreview.vue`：图片“优化后/原图”切换、调整动作摘要、质量提示与调整入口。
+- `frontend/src/components/ImageCollectionModal.vue`：图片集摘要、检查图片入口、逐张“建议看看”标记。
+- `frontend/src/views/HomeView.vue`：图片打印前确认门（“打印前看一眼”）与图片检查单编排。
 - `frontend/src/assets/proto/`：从 `docs/原型图-v1.png` 切出的品牌、吉祥物、底部插画与文件图标。
 - `frontend/vite.config.ts`：构建输出到 `backend/app/web/static`；开发代理 `/api`、`/ws`。
 - `electron/main.ts`：单实例、启动/守护 Python 后端、准备健康检查、加载 Vite/生产页面、退出时结束后端。
@@ -381,7 +393,7 @@ cd backend
 - `scripts/seed-demo.py`：生成 PDF/图片/DOCX 并入库。
 - `scripts/mock-print-demo.py`：注入 Mock 状态并提交打印任务，验证落库/记录页。
 - `scripts/collect-home-env.ps1`：家中电脑环境采集。
-- `scripts/build-backend.ps1`：PyInstaller onedir 构建（未实测）。
+- `scripts/build-backend.ps1`：PyInstaller onedir 构建（已实测；含 pydantic_ai/genai-prices 元数据，PowerShell 5.1 需 UTF-8 BOM）。
 - `sim/fake_wechat/`、`sim/fixtures/`、`sim/printer_state.example.json`：测试素材位置。
 
 ---
@@ -399,7 +411,7 @@ cd backend
 | 定制打印提示“联网搜索不可用” | 检查 `DEEPSEEK_API_KEY`、余额、`api.deepseek.com` 可达性；也可以直接让 Agent 生成不依赖检索的内容 |
 | 文件卡片出现但缩略图空白 | 首屏懒加载/截图时序；在浏览器确认；Word 不提供缩略图（409） |
 | 收件箱文件不出现 | 后端是否用 `DIDI_PRINT_WATCH=1`；文件大小是否稳定；扩展名是否在白名单 |
-| `.dat` 不出现 | 当前明确拒绝（需求 R1），需真机样本后再实现解码 |
+| `.dat` 不出现 | 4.x V1/V2 已支持；`wxgf` 实况照片需 ffmpeg（`wechat.ffmpeg_path` 或 PATH）；3.x 仍需真机样本 |
 | 数据在哪 | 默认 `backend/data`（可用 `DIDI_PRINT_DATA_DIR` 覆盖）；DB `didi-print.db`、日志 `logs/`、工作区 `workspace/`、预览 `previews/`、Mock `mock_printer/` |
 | API 文档 | `/docs`（Swagger），生产也启用；后续可加开关 |
 
@@ -409,12 +421,13 @@ cd backend
 
 1. **UI 逐项对照原型验收（用户负责视觉）**：重点看侧栏品牌/底部插画、Hero 吉祥物边缘、文件卡图标、参数卡与绿色动作卡在 1440×900 和手机尺寸下的比例。
 2. **定制打印 Agent 打磨**：根据真实使用补充块类型（如需图片/表格更复杂版式）、失败重试与超时提示、来源展示、历史记录；注意每次生成都会产生 LLM/Search API 费用。
-3. **Windows/SumatraPDF + HP 实机验收**：把 `print.backend` 改为 `windows`，放好 SumatraPDF，验证真实队列、取消、完成判定。
-4. 打开 watcher 默认策略（部署时）并做收件箱/微信真实样本验证；处理 `.dat` 样本。
-5. Word COM 与 LibreOffice portable 各转真实作业，做版式对比；确认 Word 转换耗时和失败提示。
-6. 接入 PIN 配对与设备令牌；给 `/docs`、静态接口加访问策略。
-7. Electron 打包：PyInstaller 后端 + NSIS 安装包 + 自启/看门狗 + 更新签名回滚。
-8. 移动端细节：底部状态栏、定制打印聊天区滚动、输入法遮挡。
+3. **图片检测真机校准**：用真实作业照片（倾斜/阴影/桌面背景/双页/HEIC）记录误裁、漏裁、双页误判和低配耗时，调整 `analysis.py` 阈值；回归打印样张。重点保证“误裁率为 0”。
+4. **Windows/SumatraPDF + HP 实机验收**：把 `print.backend` 改为 `windows`，放好 SumatraPDF，验证真实队列、取消、完成判定。
+5. 打开 watcher 默认策略（部署时）并做收件箱/微信真实样本验证；处理 `.dat` 样本。
+6. Word COM 与 LibreOffice portable 各转真实作业，做版式对比；确认 Word 转换耗时和失败提示。
+7. 接入 PIN 配对与设备令牌；给 `/docs`、静态接口加访问策略。
+8. Electron 分发：代码签名、开机自启/看门狗、更新签名与回滚（安装包本体已能构建并启动）。
+9. 移动端细节：底部状态栏、定制打印聊天区滚动、输入法遮挡。
 
 ---
 
@@ -429,6 +442,7 @@ cd backend
 ## 9. 待确认/外部依赖
 
 - 家中打印机是否 HP LaserJet M1005；彩色/双面/纸张能力。
+- 真实作业照片样本（倾斜/阴影/双页/HEIC），用于校准图片检测阈值。
 - 家里微信版本、实际数据目录、自动下载开关、班级群文件噪音。
 - 妈妈手机系统（iOS/Android）、是否接受局域网书签/扫码。
 - DeepSeek 账号额度与 Search API 权限：已验证 `POST /v1/tools/search` 可用；官方计费为每 1000 次成功请求 5 元，另有模型 token 费用，QPS 100。

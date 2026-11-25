@@ -13,6 +13,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   print: [ids: string[]];
+  review: [];
   'toggle-accept': [accepted: boolean];
 }>();
 
@@ -22,6 +23,12 @@ const selected = ref<string[]>([]);
 const limitHint = ref(false);
 const selectedSet = computed(() => new Set(selected.value));
 const groupKey = computed(() => props.images[0]?.group_key ?? null);
+const analyzedCount = computed(
+  () => props.images.filter((image) => image.image?.analyzed).length,
+);
+const attentionCount = computed(
+  () => props.images.filter((image) => image.image?.needs_attention).length,
+);
 const allSelected = computed(
   () => props.images.length > 0 && selected.value.length === props.images.length,
 );
@@ -108,6 +115,12 @@ onBeforeUnmount(() => {
                   {{ accepted ? '已接收，点此取消' : '接收这个群/人的图片' }}
                 </button>
               </p>
+              <p v-if="analyzedCount" class="image-summary">
+                已自动优化 {{ analyzedCount - attentionCount }} 张
+                <template v-if="attentionCount">
+                  · {{ attentionCount }} 张建议看看
+                </template>
+              </p>
             </div>
             <button type="button" class="icon-button" aria-label="关闭" @click="emit('close')">
               ×
@@ -120,6 +133,9 @@ onBeforeUnmount(() => {
             </button>
             <span class="selected-count">已选 {{ selected.length }} 张</span>
             <span v-if="limitHint" class="limit-hint">一次最多打印 20 张</span>
+            <button type="button" class="review-button" @click="emit('review')">
+              检查图片
+            </button>
           </div>
 
           <div class="image-grid">
@@ -134,6 +150,14 @@ onBeforeUnmount(() => {
             >
               <img :src="image.thumbnail_url" :alt="image.name" loading="lazy" />
               <span class="order">{{ index + 1 }}</span>
+              <span
+                v-if="image.image?.needs_attention"
+                class="attention-mark"
+                title="这张图片建议看看"
+                aria-hidden="true"
+              >
+                !
+              </span>
               <span v-if="selectedSet.has(image.id)" class="check" aria-hidden="true">✓</span>
             </button>
           </div>
@@ -206,6 +230,10 @@ onBeforeUnmount(() => {
   gap: 4px 8px;
 }
 
+.image-summary {
+  color: #3f7f62;
+}
+
 .accept-button {
   border: 1px solid #cfe2fa;
   border-radius: 999px;
@@ -270,6 +298,41 @@ onBeforeUnmount(() => {
 .limit-hint {
   font-size: 12px;
   color: #c0392b;
+}
+
+.review-button {
+  margin-left: auto;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #cfe2fa;
+  border-radius: 7px;
+  background: #f2f8ff;
+  color: #2f7cf6;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.review-button:hover {
+  border-color: #a9cdf8;
+  background: #e8f2ff;
+}
+
+.attention-mark {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #e8a33a;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
 }
 
 .image-grid {

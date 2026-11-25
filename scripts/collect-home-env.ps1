@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # 在家中 Windows 电脑上运行；请在“实际登录微信”的 Windows 用户下执行。
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File .\collect-home-env.ps1

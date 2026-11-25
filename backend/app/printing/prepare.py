@@ -19,7 +19,7 @@ from app.config import Settings
 from app.docpipe.base import ConversionResult, ConverterError
 from app.docpipe.pdf import PdfAnalysisError
 from app.docpipe.service import DocPipeline
-from app.imagepipe.pipeline import ImagePipeline, ImagePipelineError
+from app.imagepipe.pipeline import ImageInput, ImagePipeline, ImagePipelineError
 from app.printing.base import ColorMode, Orientation, PrintOptions
 from app.storage.models import FileKind, FileRecord
 
@@ -109,7 +109,7 @@ class PrintPipeline:
 
         parts: list[Path] = []
         warnings: list[str] = []
-        image_run: list[Path] = []
+        image_run: list[ImageInput] = []
 
         def flush_images() -> None:
             if not image_run:
@@ -117,7 +117,7 @@ class PrintPipeline:
             target = work_dir / f"images_{len(parts):02d}.pdf"
             grayscale = False if options.color is ColorMode.COLOR else None
             try:
-                result = self.images.process(
+                result = self.images.process_items(
                     list(image_run), target, grayscale=grayscale
                 )
             except ImagePipelineError as exc:
@@ -129,7 +129,7 @@ class PrintPipeline:
         for record in records:
             path = self._workspace_path(record)
             if record.kind is FileKind.IMAGE:
-                image_run.append(path)
+                image_run.append(ImageInput.from_record(path, record.meta))
                 continue
 
             flush_images()

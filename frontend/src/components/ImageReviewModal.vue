@@ -1,0 +1,714 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import type { FileItem, ImageReport } from '../types';
+import { api } from '../api/client';
+import LoadingSpinner from './LoadingSpinner.vue';
+
+const props = defineProps<{
+  open: boolean;
+  files: FileItem[];
+  busy?: boolean;
+}>();
+
+const emit = defineEmits<{ close: []; changed: [] }>();
+
+const reports = ref<Record<string, ImageReport>>({});
+const failedPreviews = ref<Record<string, boolean>>({});
+const loading = ref(false);
+const saving = ref<string | null>(null);
+const error = ref('');
+const changed = ref(false);
+let requestSeq = 0;
+
+const images = computed(() => props.files.filter((file) => file.kind === 'image'));
+const attentionCount = computed(
+  () =>
+    images.value.filter((file) => reports.value[file.id]?.needs_attention).length,
+);
+const analyzedCount = computed(
+  () => images.value.filter((file) => reports.value[file.id]?.analyzed).length,
+);
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) {
+      void load();
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', onKeydown);
+    } else {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKeydown);
+    }
+  },
+);
+
+onBeforeUnmount(() => {
+  document.body.style.overflow = '';
+  window.removeEventListener('keydown', onKeydown);
+});
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    close();
+  }
+}
+
+async function load(): Promise<void> {
+  const seq = ++requestSeq;
+  reports.value = {};
+  failedPreviews.value = {};
+  error.value = '';
+  changed.value = false;
+  loading.value = true;
+  try {
+    const results = await Promise.all(
+      images.value.map(async (file) => {
+        try {
+          return [file.id, await api.imageReport(file.id)] as const;
+        } catch (value) {
+          return [
+            file.id,
+            {
+              file_id: file.id,
+              analyzed: false,
+              doc_type: 'photo',
+              width: 0,
+              height: 0,
+              blur_score: null,
+              brightness: 0,
+              page_count: 1,
+              mode: 'auto',
+              rotation: 0,
+              crop: false,
+              split: false,
+              split_available: false,
+              revision: file.image?.revision ?? '',
+              actions: [],
+              issues: [],
+              needs_attention: false,
+              suggested: { crop: false, split: false, rotation: 0 },
+            } satisfies ImageReport,
+          ] as const;
+        }
+      }),
+    );
+    if (seq !== requestSeq) {
+      return;
+    }
+    reports.value = Object.fromEntries(results);
+  } finally {
+    if (seq === requestSeq) {
+      loading.value = false;
+    }
+  }
+}
+
+function close(): void {
+  if (changed.value) {
+    emit('changed');
+  }
+  emit('close');
+}
+
+async function patch(
+  file: FileItem,
+  payload: Parameters<typeof api.patchImageAdjustment>[1],
+): Promise<void> {
+  if (saving.value) {
+    return;
+  }
+  saving.value = file.id;
+  error.value = '';
+  try {
+    const updated = await api.patchImageAdjustment(file.id, payload);
+    reports.value = { ...reports.value, [file.id]: updated };
+    failedPreviews.value = { ...failedPreviews.value, [file.id]: false };
+    changed.value = true;
+  } catch (value) {
+    error.value = value instanceof Error ? value.message : String(value);
+  } finally {
+    saving.value = null;
+  }
+}
+
+function toggleMode(file: FileItem): void {
+  const report = reports.value[file.id];
+  if (!report) {
+    return;
+  }
+  void patch(file, { mode: report.mode === 'auto' ? 'original' : 'auto' });
+}
+
+function rotate(file: FileItem): void {
+  const report = reports.value[file.id];
+  if (!report || report.mode !== 'auto') {
+    return;
+  }
+  const next = ((report.rotation + 90) % 360) as 0 | 90 | 180 | 270;
+  void patch(file, { rotation: next });
+}
+
+function toggleSplit(file: FileItem): void {
+  const report = reports.value[file.id];
+  if (!report) {
+    return;
+  }
+  void patch(file, {
+    mode: 'auto',
+    split: report.split ? 'never' : 'always',
+  });
+}
+
+function toggleCrop(file: FileItem): void {
+  const report = reports.value[file.id];
+  if (!report) {
+    return;
+  }
+  void patch(file, { crop: report.crop ? 'none' : 'auto' });
+}
+
+async function setAll(mode: 'auto' | 'original'): Promise<void> {
+  if (saving.value) {
+    return;
+  }
+  saving.value = 'batch';
+  error.value = '';
+  try {
+    for (const file of images.value) {
+      try {
+        const updated = await api.patchImageAdjustment(file.id, { mode });
+        reports.value = { ...reports.value, [file.id]: updated };
+      } catch (value) {
+        error.value = value instanceof Error ? value.message : String(value);
+        break;
+      }
+    }
+    changed.value = true;
+  } finally {
+    saving.value = null;
+  }
+}
+
+function previewUrl(file: FileItem, report?: ImageReport): string {
+  if (!report?.analyzed) {
+    return file.thumbnail_url;
+  }
+  return api.filePageUrl(
+    file.id,
+    1,
+    520,
+    report.mode === 'original' ? 'original' : 'processed',
+    report.revision,
+  );
+}
+
+function actionsText(report: ImageReport): string {
+  return report.actions.filter(Boolean).join(' · ') || '按原样打印';
+}
+
+function visibleIssues(report: ImageReport) {
+  return [...report.issues]
+    .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'confirm' ? -1 : 1))
+    .slice(0, 2);
+}
+
+function markFailed(fileId: string): void {
+  failedPreviews.value = { ...failedPreviews.value, [fileId]: true };
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition name="review-modal">
+      <div v-if="open" class="overlay" @click.self="close">
+        <section class="modal" role="dialog" aria-modal="true" aria-label="图片检查">
+          <header class="modal-head">
+            <div>
+              <p class="eyebrow">图片检查</p>
+              <h2>这几张打出来会是什么样</h2>
+              <p class="sub">
+                共 {{ images.length }} 张<template v-if="analyzedCount">
+                  · 已自动优化 {{ Math.max(analyzedCount - attentionCount, 0) }} 张</template><template
+                  v-if="attentionCount"
+                >
+                  · {{ attentionCount }} 张建议看看</template
+                >
+              </p>
+            </div>
+            <button type="button" class="icon-button" aria-label="关闭" @click="close">
+              ×
+            </button>
+          </header>
+
+          <div v-if="images.length > 1" class="batch-bar">
+            <span>批量和单张都可以改，改完直接回到打印。</span>
+            <div class="batch-actions">
+              <button
+                type="button"
+                class="text-button"
+                :disabled="saving !== null"
+                @click="setAll('original')"
+              >
+                全部用原图
+              </button>
+              <button
+                type="button"
+                class="text-button strong"
+                :disabled="saving !== null"
+                @click="setAll('auto')"
+              >
+                全部恢复自动
+              </button>
+            </div>
+          </div>
+
+          <p v-if="error" class="error-line">{{ error }}</p>
+
+          <div class="scroll-body">
+            <div v-if="loading" class="loading-block">
+              <LoadingSpinner :size="30" label="正在检查图片" />
+              <p>正在看看每张图片需不需要调整…</p>
+            </div>
+
+            <div v-else class="review-grid">
+              <article v-for="(file, index) in images" :key="file.id" class="review-card">
+                <div class="thumb">
+                  <img
+                    v-if="!failedPreviews[file.id]"
+                    :src="previewUrl(file, reports[file.id])"
+                    :alt="file.name"
+                    loading="lazy"
+                    @error="markFailed(file.id)"
+                  />
+                  <div v-else class="thumb-fallback">预览暂时打不开</div>
+                  <span class="order">{{ index + 1 }}</span>
+                  <span
+                    v-if="reports[file.id]?.needs_attention"
+                    class="attention-mark"
+                    title="这张建议看看"
+                  >
+                    !
+                  </span>
+                  <span v-if="saving === file.id" class="saving">
+                    <LoadingSpinner :size="16" label="正在保存调整" />
+                  </span>
+                </div>
+
+                <div class="card-body">
+                  <strong class="name" :title="file.name">{{ file.name }}</strong>
+
+                  <template v-if="reports[file.id]">
+                    <p class="actions">{{ actionsText(reports[file.id]) }}</p>
+
+                    <template v-if="reports[file.id].issues.length">
+                      <p
+                        v-for="issue in visibleIssues(reports[file.id])"
+                        :key="issue.code"
+                        class="issue"
+                        :class="issue.severity"
+                      >
+                        {{ issue.message }}
+                      </p>
+                    </template>
+                    <p v-else class="issue ok">看起来没问题，可以直接打印。</p>
+
+                    <div class="card-actions">
+                      <button
+                        type="button"
+                        class="card-button"
+                        :disabled="saving !== null"
+                        @click="toggleMode(file)"
+                      >
+                        {{ reports[file.id].mode === 'auto' ? '用原图' : '恢复自动' }}
+                      </button>
+                      <template v-if="reports[file.id].mode === 'auto'">
+                        <button
+                          type="button"
+                          class="card-button"
+                          :disabled="saving !== null"
+                          @click="rotate(file)"
+                        >
+                          转一下{{ reports[file.id].rotation ? `（${reports[file.id].rotation}°）` : '' }}
+                        </button>
+                        <button
+                          v-if="reports[file.id].suggested.split || reports[file.id].split || reports[file.id].split_available"
+                          type="button"
+                          class="card-button"
+                          :disabled="saving !== null"
+                          @click="toggleSplit(file)"
+                        >
+                          {{ reports[file.id].split ? '不拆分' : '拆成两页' }}
+                        </button>
+                        <button
+                          v-if="reports[file.id].suggested.crop || reports[file.id].crop"
+                          type="button"
+                          class="card-button"
+                          :disabled="saving !== null"
+                          @click="toggleCrop(file)"
+                        >
+                          {{ reports[file.id].crop ? '不裁边' : '裁到纸边' }}
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+                  <p v-else class="issue">分析还没完成，稍后再看看。</p>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <footer class="modal-foot">
+            <p class="foot-note">调整只影响这台电脑上的打印，原图不会被修改。</p>
+            <button type="button" class="done-button" :disabled="saving !== null" @click="close">
+              完成
+            </button>
+          </footer>
+        </section>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(16, 42, 72, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.modal {
+  width: min(980px, 95vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: #fbfdff;
+  box-shadow: 0 24px 70px rgba(12, 45, 90, 0.3);
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.eyebrow {
+  margin: 0 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: #4a80c0;
+  font-weight: 600;
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 20px;
+  color: #143253;
+}
+
+.sub {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  color: #7089a3;
+}
+
+.icon-button {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: none;
+  border-radius: 8px;
+  background: #eef5ff;
+  color: #5f7f9f;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: #dfeeff;
+  color: #2f7cf6;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f2f8ff;
+  color: #5f7f9f;
+  font-size: 12px;
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.text-button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #6f89a3;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.text-button.strong {
+  color: #2f7cf6;
+  font-weight: 600;
+}
+
+.text-button:disabled,
+.card-button:disabled,
+.done-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.error-line {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff1f0;
+  border: 1px solid #f3c9c4;
+  color: #b0392c;
+  font-size: 12.5px;
+}
+
+.scroll-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.loading-block {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  min-height: 220px;
+  color: #8aa3bd;
+  font-size: 13px;
+}
+
+.review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 12px;
+}
+
+.review-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e3eefb;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.thumb {
+  position: relative;
+  height: 240px;
+  background: #eef5ff;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #f8fbff;
+}
+
+.thumb-fallback {
+  color: #8aa3bd;
+  font-size: 12px;
+}
+
+.order {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 42, 72, 0.6);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.attention-mark {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #e8a33a;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
+}
+
+.saving {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px 11px;
+  min-width: 0;
+}
+
+.name {
+  font-size: 13px;
+  color: #1b3550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  margin: 0;
+  font-size: 11.5px;
+  color: #3f7f62;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issue {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #f4f8fd;
+  color: #5f7f9f;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.issue.confirm {
+  background: #fff8e8;
+  border: 1px solid #f4dfae;
+  color: #8a5a12;
+}
+
+.issue.notice {
+  background: #f4f8fd;
+  color: #5f7f9f;
+}
+
+.issue.ok {
+  background: #eefbf4;
+  color: #1f8f5f;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.card-button {
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid #dce8f6;
+  border-radius: 6px;
+  background: #fff;
+  color: #4b6f92;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.card-button:hover {
+  border-color: #a9cdf8;
+  background: #f5faff;
+  color: #2f7cf6;
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 2px;
+}
+
+.foot-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: #8299b1;
+}
+
+.done-button {
+  height: 40px;
+  padding: 0 24px;
+  border: none;
+  border-radius: 9px;
+  background: #22b573;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.review-modal-enter-active,
+.review-modal-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.review-modal-enter-active .modal,
+.review-modal-leave-active .modal {
+  transition: transform 0.18s ease;
+}
+
+.review-modal-enter-from,
+.review-modal-leave-to {
+  opacity: 0;
+}
+
+.review-modal-enter-from .modal,
+.review-modal-leave-to .modal {
+  transform: translateY(10px) scale(0.98);
+}
+
+@media (max-width: 640px) {
+  .modal {
+    padding: 16px;
+  }
+
+  .batch-bar {
+    flex-wrap: wrap;
+  }
+
+  .thumb {
+    height: 200px;
+  }
+}
+</style>

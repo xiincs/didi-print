@@ -1,17 +1,38 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import type { FileItem } from '../types';
+import type { FileItem, ImageReport } from '../types';
 import { api } from '../api/client';
 import AppIcon from './AppIcon.vue';
 import LoadingSpinner from './LoadingSpinner.vue';
 
-const props = defineProps<{ file?: FileItem }>();
+const props = withDefaults(
+  defineProps<{ file?: FileItem; allowAdjust?: boolean }>(),
+  { allowAdjust: true },
+);
+const emit = defineEmits<{ adjust: []; changed: [] }>();
 
 const page = ref(1);
 const pageCount = ref(0);
 const loading = ref(false);
 const error = ref('');
+const report = ref<ImageReport | null>(null);
+const variant = ref<'processed' | 'original'>('processed');
 let requestSeq = 0;
+
+const isImage = computed(() => props.file?.kind === 'image');
+const canAdjust = computed(() => props.allowAdjust);
+const showToggle = computed(
+  () => isImage.value && report.value?.analyzed && report.value.mode === 'auto',
+);
+const effectivePageCount = computed(() => {
+  if (!isImage.value) {
+    return pageCount.value;
+  }
+  if (variant.value === 'original') {
+    return 1;
+  }
+  return report.value?.analyzed ? report.value.page_count : pageCount.value || 1;
+});
 
 watch(
   () => props.file?.id,
@@ -21,22 +42,56 @@ watch(
   { immediate: true },
 );
 
+watch(
+  () => props.file?.image?.revision,
+  (next, previous) => {
+    if (next && next !== previous) {
+      void loadPages();
+    }
+  },
+);
+
 async function loadPages(): Promise<void> {
   const file = props.file;
   page.value = 1;
   pageCount.value = 0;
   error.value = '';
+  report.value = null;
+  variant.value = 'processed';
   if (!file) {
     return;
   }
   const seq = ++requestSeq;
   loading.value = true;
   try {
-    const info = await api.filePages(file.id);
-    if (seq !== requestSeq) {
-      return;
+    if (file.kind === 'image') {
+      let imageReport: ImageReport | null = null;
+      try {
+        imageReport = await api.imageReport(file.id);
+      } catch {
+        imageReport = null;
+      }
+      if (seq !== requestSeq) {
+        return;
+      }
+      report.value = imageReport;
+      if (imageReport?.analyzed) {
+        pageCount.value = imageReport.page_count;
+        variant.value = imageReport.mode === 'original' ? 'original' : 'processed';
+      } else {
+        const info = await api.filePages(file.id).catch(() => null);
+        if (seq !== requestSeq) {
+          return;
+        }
+        pageCount.value = info?.page_count || file.pages || 1;
+      }
+    } else {
+      const info = await api.filePages(file.id);
+      if (seq !== requestSeq) {
+        return;
+      }
+      pageCount.value = info.page_count;
     }
-    pageCount.value = info.page_count;
   } catch (value) {
     if (seq === requestSeq) {
       error.value = value instanceof Error ? value.message : String(value);
@@ -48,11 +103,48 @@ async function loadPages(): Promise<void> {
   }
 }
 
-const pageSrc = computed(() =>
-  props.file ? api.filePageUrl(props.file.id, page.value) : '',
-);
+const pageSrc = computed(() => {
+  if (!props.file) {
+    return '';
+  }
+  if (isImage.value) {
+    return api.filePageUrl(
+      props.file.id,
+      page.value,
+      undefined,
+      variant.value,
+      report.value?.revision,
+    );
+  }
+  return api.filePageUrl(props.file.id, page.value);
+});
+
 const canPrev = computed(() => page.value > 1);
-const canNext = computed(() => page.value < pageCount.value);
+const canNext = computed(() => page.value < effectivePageCount.value);
+
+const actionsText = computed(() => {
+  const actions = report.value?.actions?.filter(Boolean) ?? [];
+  return actions.length ? actions.join(' · ') : '按原样打印';
+});
+
+const warningText = computed(() => {
+  if (!report.value || report.value.mode !== 'auto') {
+    return '';
+  }
+  return report.value.issues
+    .filter((issue) => issue.severity === 'confirm')
+    .map((issue) => issue.message)
+    .join('；');
+});
+
+function setVariant(next: 'processed' | 'original'): void {
+  if (variant.value === next) {
+    return;
+  }
+  error.value = '';
+  variant.value = next;
+  page.value = 1;
+}
 
 function prevPage(): void {
   if (canPrev.value) {
@@ -69,14 +161,53 @@ function nextPage(): void {
 }
 
 function onImageError(): void {
+  if (variant.value === 'processed') {
+    // 处理失败时退回原图，让家人至少能看到文件。
+    variant.value = 'original';
+    page.value = 1;
+    error.value = '';
+    return;
+  }
   error.value = '这一页预览打不开，请重试。';
+}
+
+async function useOriginal(): Promise<void> {
+  const file = props.file;
+  if (!file) {
+    return;
+  }
+  try {
+    report.value = await api.patchImageAdjustment(file.id, { mode: 'original' });
+    variant.value = 'original';
+    page.value = 1;
+    pageCount.value = 1;
+    emit('changed');
+  } catch (value) {
+    error.value = value instanceof Error ? value.message : String(value);
+  }
+}
+
+async function restoreAuto(): Promise<void> {
+  const file = props.file;
+  if (!file) {
+    return;
+  }
+  try {
+    report.value = await api.patchImageAdjustment(file.id, { mode: 'auto' });
+    variant.value = 'processed';
+    page.value = 1;
+    pageCount.value = report.value.page_count;
+    emit('changed');
+  } catch (value) {
+    error.value = value instanceof Error ? value.message : String(value);
+  }
 }
 
 const summary = computed(() => {
   if (!props.file) {
     return '';
   }
-  const pages = pageCount.value || props.file.pages;
+  const pages = effectivePageCount.value || props.file.pages;
   const prefix = pages ? `${pages} 页 · ` : '';
   return `${prefix}${props.file.size_mb} MB`;
 });
@@ -86,13 +217,32 @@ const summary = computed(() => {
   <section class="preview-card">
     <header class="card-head">
       <h2>文件预览</h2>
-      <span v-if="pageCount > 1" class="page-pill">{{ page }} / {{ pageCount }}</span>
+      <span v-if="effectivePageCount > 1" class="page-pill">{{ page }} / {{ effectivePageCount }}</span>
     </header>
 
     <div v-if="props.file" class="preview-body">
+      <div v-if="showToggle" class="preview-tools">
+        <div class="variant-toggle" role="group" aria-label="预览方式">
+          <button
+            type="button"
+            :class="{ active: variant === 'processed' }"
+            @click="setVariant('processed')"
+          >
+            优化后
+          </button>
+          <button
+            type="button"
+            :class="{ active: variant === 'original' }"
+            @click="setVariant('original')"
+          >
+            原图
+          </button>
+        </div>
+      </div>
+
       <div class="canvas">
         <img
-          v-if="!loading && !error && pageCount > 0"
+          v-if="!loading && !error && effectivePageCount > 0"
           :src="pageSrc"
           :alt="`${props.file.name} 第 ${page} 页`"
           @error="onImageError"
@@ -108,9 +258,53 @@ const summary = computed(() => {
         </div>
       </div>
 
-      <div v-if="pageCount > 1" class="page-nav">
+      <div v-if="isImage && report" class="adjust-line">
+        <span class="sparkle" aria-hidden="true">✨</span>
+        <span class="adjust-text" :title="actionsText">{{ actionsText }}</span>
+        <div class="adjust-actions">
+          <button
+            v-if="warningText && canAdjust"
+            type="button"
+            class="issue-badge"
+            :title="warningText"
+            :aria-label="warningText"
+            @click="emit('adjust')"
+          >
+            !
+          </button>
+          <span
+            v-else-if="warningText"
+            class="issue-badge static"
+            :title="warningText"
+            :aria-label="warningText"
+          >
+            !
+          </span>
+          <button
+            v-if="report.mode === 'auto'"
+            type="button"
+            class="text-button"
+            @click="useOriginal"
+          >
+            用原图
+          </button>
+          <button v-else type="button" class="text-button" @click="restoreAuto">
+            恢复自动
+          </button>
+          <button
+            v-if="canAdjust"
+            type="button"
+            class="text-button strong"
+            @click="emit('adjust')"
+          >
+            调整 ›
+          </button>
+        </div>
+      </div>
+
+      <div v-if="effectivePageCount > 1" class="page-nav">
         <button type="button" :disabled="!canPrev" @click="prevPage">‹ 上一页</button>
-        <span>{{ page }} / {{ pageCount }}</span>
+        <span>{{ page }} / {{ effectivePageCount }}</span>
         <button type="button" :disabled="!canNext" @click="nextPage">下一页 ›</button>
       </div>
 
@@ -168,6 +362,37 @@ const summary = computed(() => {
   gap: 8px;
 }
 
+.preview-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 26px;
+}
+
+.variant-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: #eef5ff;
+}
+
+.variant-toggle button {
+  border: none;
+  border-radius: 5px;
+  padding: 4px 10px;
+  background: transparent;
+  color: #5f7f9f;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.variant-toggle button.active {
+  background: #fff;
+  color: #2f7cf6;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(47, 124, 246, 0.16);
+}
+
 .canvas {
   position: relative;
   flex: 1;
@@ -199,6 +424,74 @@ const summary = computed(() => {
   margin: 8px 0 0;
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+.adjust-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: #5f7f9f;
+}
+
+.sparkle {
+  flex: none;
+  font-size: 12px;
+}
+
+.adjust-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adjust-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.text-button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #6f89a3;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.text-button:hover {
+  color: #2f7cf6;
+}
+
+.text-button.strong {
+  color: #2f7cf6;
+  font-weight: 600;
+}
+
+.issue-badge {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #e8a33a;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.issue-badge.static {
+  cursor: help;
 }
 
 .page-nav {
