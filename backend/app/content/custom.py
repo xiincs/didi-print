@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from pydantic_ai import Agent
@@ -99,12 +100,31 @@ class CustomContentError(RuntimeError):
 
 
 class CustomContentAgent:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        custom_prompt_provider: Callable[[], str] | None = None,
+    ) -> None:
         self.settings = settings
         self.web = DeepSeekWebSearch(settings.agent)
+        self._custom_prompt_provider = custom_prompt_provider
         self._agent: Agent | None = None
+        self._agent_prompt = ""
 
-    def _build(self) -> Agent:
+    @staticmethod
+    def _system_instructions(custom_prompt: str) -> str:
+        custom_prompt = custom_prompt.strip()
+        if not custom_prompt:
+            return _INSTRUCTIONS
+        return (
+            _INSTRUCTIONS
+            + "\n\n用户自定义要求（教材版本/年级/地区/题型/版式偏好）：\n"
+            + custom_prompt
+            + "\n这些要求只影响内容与版式，不得违反上面的安全、来源、禁止 HTML/JS "
+            "和打印范围规则。"
+        )
+
+    def _build(self, custom_prompt: str) -> Agent:
         try:
             model = build_deepseek_model(self.settings.agent)
         except LlmUnavailable as exc:
@@ -114,7 +134,7 @@ class CustomContentAgent:
             model,
             name="custom_document",
             output_type=CustomDraft,
-            instructions=_INSTRUCTIONS,
+            instructions=self._system_instructions(custom_prompt),
         )
         web = self.web
 
@@ -153,8 +173,15 @@ class CustomContentAgent:
         return agent
 
     def _agent_or_build(self) -> Agent:
-        if self._agent is None:
-            self._agent = self._build()
+        custom_prompt = ""
+        if self._custom_prompt_provider is not None:
+            try:
+                custom_prompt = self._custom_prompt_provider()
+            except Exception:
+                logger.exception("读取定制打印自定义提示词失败，改用默认指令")
+        if self._agent is None or custom_prompt != self._agent_prompt:
+            self._agent = self._build(custom_prompt)
+            self._agent_prompt = custom_prompt
         return self._agent
 
     async def generate(

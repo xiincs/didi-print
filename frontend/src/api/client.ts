@@ -4,6 +4,7 @@ import type {
   ContentRender,
   CustomChatResult,
   CustomDocument,
+  CustomPrompt,
   FileItem,
   FilePages,
   ImageAdjustmentPatch,
@@ -246,6 +247,17 @@ export const api = {
         message,
         current_document: currentDocument,
       }),
+    });
+  },
+
+  async customPrompt(): Promise<CustomPrompt> {
+    return request<CustomPrompt>('/api/settings/custom-prompt');
+  },
+
+  async saveCustomPrompt(prompt: string): Promise<CustomPrompt> {
+    return request<CustomPrompt>('/api/settings/custom-prompt', {
+      method: 'PUT',
+      body: JSON.stringify({ prompt }),
     });
   },
 };

@@ -241,6 +241,10 @@ export interface CustomChatResult {
   warnings: string[];
 }
 
+export interface CustomPrompt {
+  prompt: string;
+}
+
 export interface PoemHit {
   title: string;
   author: string;

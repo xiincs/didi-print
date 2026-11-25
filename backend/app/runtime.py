@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 
 _ACCEPTED_SESSIONS_ACTOR = "system"
 _ACCEPTED_SESSIONS_KEY = "wechat_accepted_sessions"
+_CUSTOM_PROMPT_ACTOR = "system"
+_CUSTOM_PROMPT_KEY = "custom_system_prompt"
+_CUSTOM_PROMPT_MAX_LENGTH = 4000
 
 
 class AppRuntime:
@@ -78,7 +81,9 @@ class AppRuntime:
         )
         self.poem_service = PoemService(settings, poem_search)
         self.content_studio = ContentStudio(settings, self.poem_service)
-        self.custom_content_agent = CustomContentAgent(settings)
+        self.custom_content_agent = CustomContentAgent(
+            settings, custom_prompt_provider=self.custom_system_prompt
+        )
         self.agent_service = AgentService(
             settings,
             files=VisibleFileCatalog(self.file_repo, self.accepted_image_sessions),
@@ -131,6 +136,23 @@ class AppRuntime:
         self.preference_repo.set(
             _ACCEPTED_SESSIONS_ACTOR, _ACCEPTED_SESSIONS_KEY, keys
         )
+
+    # ---------- 定制打印自定义提示词 ----------
+
+    def custom_system_prompt(self) -> str:
+        value = self.preference_repo.get(_CUSTOM_PROMPT_ACTOR, _CUSTOM_PROMPT_KEY)
+        if not isinstance(value, str):
+            return ""
+        return value.strip()[:_CUSTOM_PROMPT_MAX_LENGTH]
+
+    def set_custom_system_prompt(self, prompt: str) -> str:
+        cleaned = prompt.strip()
+        if len(cleaned) > _CUSTOM_PROMPT_MAX_LENGTH:
+            raise ValueError(
+                f"自定义提示词最多 {_CUSTOM_PROMPT_MAX_LENGTH} 个字符。"
+            )
+        self.preference_repo.set(_CUSTOM_PROMPT_ACTOR, _CUSTOM_PROMPT_KEY, cleaned)
+        return cleaned
 
     # ---------- 状态 ----------
 

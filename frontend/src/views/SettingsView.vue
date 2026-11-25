@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
+import { api } from '../api/client';
 import { useAppStore } from '../stores/app';
 import { formatTime, printerStateText } from '../utils/format';
 
@@ -11,11 +12,17 @@ const saving = ref(false);
 const saved = ref(false);
 const saveError = ref('');
 
+const customPrompt = ref('');
+const promptLoading = ref(true);
+const promptSaving = ref(false);
+const promptSaved = ref(false);
+const promptError = ref('');
+
 const sources = computed(() => store.wechatSessions?.sessions ?? []);
 
 onMounted(async () => {
   void store.refreshStatus();
-  await store.loadWechatSessions();
+  await Promise.all([store.loadWechatSessions(), loadCustomPrompt()]);
   selectedKeys.value = [...store.acceptedSessions];
 });
 
@@ -44,6 +51,40 @@ async function saveSources(): Promise<void> {
     saveError.value = error instanceof Error ? error.message : String(error);
   } finally {
     saving.value = false;
+  }
+}
+
+async function loadCustomPrompt(): Promise<void> {
+  promptLoading.value = true;
+  promptError.value = '';
+  try {
+    const data = await api.customPrompt();
+    customPrompt.value = data.prompt;
+  } catch (error) {
+    promptError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    promptLoading.value = false;
+  }
+}
+
+async function saveCustomPrompt(): Promise<void> {
+  if (promptSaving.value || promptLoading.value) {
+    return;
+  }
+  promptSaving.value = true;
+  promptError.value = '';
+  promptSaved.value = false;
+  try {
+    const data = await api.saveCustomPrompt(customPrompt.value);
+    customPrompt.value = data.prompt;
+    promptSaved.value = true;
+    window.setTimeout(() => {
+      promptSaved.value = false;
+    }, 2000);
+  } catch (error) {
+    promptError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    promptSaving.value = false;
   }
 }
 
@@ -171,6 +212,35 @@ const capabilityText = computed(() => {
           </div>
         </dl>
       </article>
+    </section>
+
+    <section class="card prompt-card">
+      <div class="card-title">
+        <AppIcon name="spark" :size="20" />
+        <h2>定制打印提示词</h2>
+      </div>
+      <p class="sources-help">
+        这里的内容会附加到“定制打印”的系统提示词中，例如教材版本、年级、地区、题型或版式偏好；留空则使用默认规则。
+      </p>
+      <textarea
+        v-model="customPrompt"
+        rows="5"
+        maxlength="4000"
+        :disabled="promptLoading || promptSaving"
+        placeholder="例如：使用人教版二年级上册教材；数学以两位数加减法为主；古诗注音用楷体。"
+      ></textarea>
+      <footer class="sources-foot">
+        <button
+          type="button"
+          class="save-button"
+          :disabled="promptLoading || promptSaving"
+          @click="saveCustomPrompt"
+        >
+          {{ promptSaving ? '正在保存…' : '保存定制打印设置' }}
+        </button>
+        <span v-if="promptSaved" class="saved-hint">已保存</span>
+        <span v-if="promptError" class="save-error">{{ promptError }}</span>
+      </footer>
     </section>
 
     <section class="card sources-card">
@@ -333,10 +403,35 @@ dd {
   background: #2cc077;
 }
 
-.sources-card {
+.sources-card,
+.prompt-card {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.prompt-card textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  border: 1.5px solid #e0ebf7;
+  border-radius: 8px;
+  background: #fbfdff;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: #1d3853;
+  outline: none;
+}
+
+.prompt-card textarea:focus {
+  border-color: #9fc8fb;
+}
+
+.prompt-card textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .sources-help {

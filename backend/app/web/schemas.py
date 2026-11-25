@@ -259,6 +259,14 @@ class CustomChatOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class CustomPromptIn(BaseModel):
+    prompt: str = Field(default="", max_length=4000)
+
+
+class CustomPromptOut(BaseModel):
+    prompt: str = ""
+
+
 class PrintJobOut(BaseModel):
     id: str
     file_ids: list[str]
