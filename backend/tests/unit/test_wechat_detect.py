@@ -58,6 +58,27 @@ def test_content_dirs_prefer_file_subdirectory(tmp_path):
     assert image_targets == [account / "msg" / "attach"]
 
 
+def test_live_events_ignore_stale_wechat_files(tmp_path):
+    file_dir = tmp_path / "account" / "msg" / "file" / "2026-11"
+    file_dir.mkdir(parents=True)
+    fresh = file_dir / "fresh.pdf"
+    fresh.write_bytes(b"%PDF-1.4")
+    stale = file_dir / "stale.pdf"
+    stale.write_bytes(b"%PDF-1.4")
+    now = time.time()
+    os.utime(fresh, (now, now))
+    os.utime(stale, (now - 30 * 86400, now - 30 * 86400))
+
+    settings = _settings(tmp_path)
+    service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
+    service._file_targets = [file_dir]
+
+    assert service._should_process(fresh)
+    assert not service._should_process(stale)
+    # 启动回填按自己的 scan_days 规则决定，不受实时事件的时间窗限制。
+    assert service._should_process(stale, assume_stable=True)
+
+
 def test_backfill_limits_by_age_and_count(tmp_path, monkeypatch):
     file_dir = tmp_path / "account" / "msg" / "file" / "2026-11"
     file_dir.mkdir(parents=True)

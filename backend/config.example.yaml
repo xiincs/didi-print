@@ -21,6 +21,7 @@ wechat:
     - "%USERPROFILE%/Documents/xwechat_files"
   inbox_dir: "inbox"          # 手动投放兜底目录，相对 storage.data_dir
   decode_dat_images: true     # 仅本地解码，不上传
+  ffmpeg_path: ""             # 实况照片（wxgf/HEVC）需要 ffmpeg；空 = 自动查找
   stable_seconds: 3           # 文件大小/修改时间稳定后才入库
   scan_existing: true         # 启动时回填微信目录里已有的最近文件
   scan_limit: 30              # 最多回填多少个文件

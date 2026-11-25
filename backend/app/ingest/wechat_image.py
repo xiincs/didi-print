@@ -18,8 +18,9 @@ AES 密钥按账号本地推导，不联网、不读微信聊天数据库：
     aes_key = md5(f"{uin}{wxid}").hexdigest()[:16]
 
 同一张图通常有三种变体：``_h`` 原图、无后缀压缩图、``_t`` 缩略图。
-打印优先使用原图；``wxgf``（实况/表情容器）暂不支持。所有操作只读微信
-原文件，解码结果写入 Agent 自己的临时目录。
+打印优先使用原图；``wxgf`` 是实况照片/表情容器，内部是 HEVC 码流，需要本机
+有 ffmpeg 才能取出静态画面。所有操作只读微信原文件，解码结果写入 Agent
+自己的临时目录。
 """
 
 from __future__ import annotations
@@ -30,7 +31,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import struct
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -49,6 +52,11 @@ _V1_AES_KEY = b"cfcd208495d565ef"
 _MIN_THUMB_LONG_EDGE = 600
 _VARIANT_SUFFIXES = ("_h", "", "_t")
 _KEY_CACHE_VERSION = 1
+_WXGF_MAGIC = b"wxgf"
+_HEVC_START_CODES = (b"\x00\x00\x00\x01", b"\x00\x00\x01")
+# HEVC 参数集/关键帧的 NAL 类型；容器头部里可能夹杂假的起始码。
+_HEVC_NAL_TYPES = {32, 33, 34, 19, 20, 21}
+_FFMPEG_TIMEOUT_SECONDS = 20.0
 
 
 class WechatImageError(RuntimeError):
@@ -80,13 +88,63 @@ def image_format(blob: bytes) -> str:
         return "gif"
     if blob.startswith(b"RIFF") and blob[8:12] == b"WEBP":
         return "webp"
-    if blob.startswith(b"wxgf"):
+    if blob.startswith(_WXGF_MAGIC):
         return "wxgf"
     return "bin"
 
 
+def _hevc_offset(blob: bytes) -> int | None:
+    """在 wxgf 容器里找 HEVC Annex-B 码流的起点。
+
+    头部里可能有假的 ``00 00 01``，所以优先认 VPS/SPS/PPS 这类 NAL，
+    找不到时再退回第一个起始码。
+    """
+    fallback: int | None = None
+    for code in _HEVC_START_CODES:
+        start = 0
+        while True:
+            index = blob.find(code, start)
+            if index < 0:
+                break
+            header = index + len(code)
+            if header + 1 < len(blob):
+                nal_type = (blob[header] >> 1) & 0x3F
+                if nal_type == 32:  # VPS：HEVC 码流的可靠起点
+                    return index
+                if fallback is None and nal_type in _HEVC_NAL_TYPES:
+                    fallback = index
+            start = index + 1
+    if fallback is not None:
+        return fallback
+    for code in _HEVC_START_CODES:
+        index = blob.find(code)
+        if index >= 0:
+            return index
+    return None
+
+
+def _resolve_ffmpeg(configured: str | None = None) -> str | None:
+    """定位 ffmpeg：配置 > PATH > 可选依赖 imageio-ffmpeg。"""
+    if configured:
+        candidate = Path(os.path.expandvars(configured)).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
 def decode_dat_bytes(data: bytes, keys: ImageKeys) -> tuple[bytes, str]:
-    """解码一个 V1/V2 .dat，返回 (图片字节, 扩展名)。"""
+    """解码一个 V1/V2 .dat，返回 (图片字节, 扩展名)。
+
+    ``wxgf`` 容器原样返回，由 :class:`WechatImageDecoder` 再取静态画面。
+    """
     sig = data[:6]
     if sig not in (V2_MAGIC, V1_MAGIC):
         raise WechatImageError("不是微信 V1/V2 图片缓存")
@@ -119,9 +177,7 @@ def decode_dat_bytes(data: bytes, keys: ImageKeys) -> tuple[bytes, str]:
     blob = dec_aes + raw + xor
 
     fmt = image_format(blob)
-    if fmt == "wxgf":
-        raise WechatImageError("这张是微信实况/表情图片，暂不支持")
-    if fmt not in {"jpg", "png", "gif", "webp"}:
+    if fmt not in {"jpg", "png", "gif", "webp", "wxgf"}:
         raise WechatImageError("图片解码后不是常见图片格式")
     return blob, fmt
 
@@ -294,11 +350,83 @@ class WechatImageDecoder:
 
     _RETRY_SECONDS = 600.0
 
-    def __init__(self, cache_path: Path) -> None:
+    def __init__(self, cache_path: Path, *, ffmpeg_path: str | None = None) -> None:
         self._cache_path = cache_path
         self._keys: dict[str, ImageKeys] = {}
         self._failed: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._ffmpeg_path = ffmpeg_path or ""
+        self._ffmpeg: str | None = None
+        self._ffmpeg_checked = False
+        self._wxgf_warned = False
+
+    def _ffmpeg_exe(self) -> str | None:
+        if not self._ffmpeg_checked:
+            self._ffmpeg = _resolve_ffmpeg(self._ffmpeg_path)
+            self._ffmpeg_checked = True
+        return self._ffmpeg
+
+    def _decode_wxgf(self, blob: bytes) -> tuple[bytes, str] | None:
+        """从 wxgf 容器取第一帧（实况照片的静态画面）。
+
+        微信只把 HEVC 码流放在容器里，Python 侧无法直接解 HEVC，因此调用
+        本机 ffmpeg。没有 ffmpeg 时返回 None，由调用方继续尝试其它变体。
+        """
+        exe = self._ffmpeg_exe()
+        if exe is None:
+            if not self._wxgf_warned:
+                self._wxgf_warned = True
+                logger.warning(
+                    "未找到 ffmpeg，微信实况照片（wxgf）暂不能入库；"
+                    "请安装 ffmpeg 或在配置里设置 wechat.ffmpeg_path。"
+                )
+            return None
+
+        offset = _hevc_offset(blob)
+        if offset is None:
+            return None
+        command = [
+            exe,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "hevc",
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            proc = subprocess.run(
+                command,
+                input=blob[offset:],
+                capture_output=True,
+                timeout=_FFMPEG_TIMEOUT_SECONDS,
+                creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("微信实况照片解码失败: %s", exc)
+            return None
+        if proc.returncode != 0 or not proc.stdout:
+            detail = proc.stderr.decode("utf-8", "ignore").strip()[:200]
+            logger.warning("微信实况照片解码失败: %s", detail or f"ffmpeg 退出码 {proc.returncode}")
+            return None
+        try:
+            with Image.open(io.BytesIO(proc.stdout)) as image:
+                image.load()
+                if min(image.size) < 2:
+                    return None
+        except Exception:
+            return None
+        return proc.stdout, "png"
 
     def decode_base(self, base: Path) -> DecodedImage | None:
         account = _account_dir(base)
@@ -315,6 +443,11 @@ class WechatImageDecoder:
                 blob, fmt = decode_dat_bytes(variant.read_bytes(), keys)
             except (OSError, WechatImageError):
                 continue
+            if fmt == "wxgf":
+                decoded = self._decode_wxgf(blob)
+                if decoded is None:
+                    continue
+                blob, fmt = decoded
             if variant.stem.endswith("_t") and _long_edge(blob) < _MIN_THUMB_LONG_EDGE:
                 continue
             if fmt in {"gif", "webp"}:

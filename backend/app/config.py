@@ -49,6 +49,8 @@ class WechatSection(_Section):
     watch_dirs: list[Path] = Field(default_factory=list)
     inbox_dir: PathValue = None
     decode_dat_images: bool = True
+    # 实况照片（wxgf）内部是 HEVC，需要 ffmpeg 取静态画面；空 = 自动查找。
+    ffmpeg_path: str = ""
     stable_seconds: float = Field(default=3.0, ge=0, le=120)
     # 启动时回填最近收到的文件，让界面一打开就能看到真实微信文件。
     scan_existing: bool = True

@@ -43,6 +43,11 @@ _IMAGE_SUBDIRS = ("msg/attach",)
 # 兜底监听整个微信根目录时要绕开的缓存/小程序目录，避免把广告图当作业。
 _EXCLUDED_PARTS = {"applet", "cache", "temp", "thumb", "video", "emoticon"}
 
+# 微信/杀毒软件会批量读取历史文件，只更新访问时间；watchdog 会把它当成
+# modified 事件。真正的“新收到”文件修改时间就是落盘时间，因此实时事件
+# 只接受最近一天内写入的微信文件，旧文件只由启动回填按 scan_days 处理。
+_LIVE_MAX_AGE_SECONDS = 24 * 60 * 60
+
 
 def _is_excluded(path: Path, base: Path | None = None) -> bool:
     """判断文件是否位于缓存/小程序目录中。
@@ -93,7 +98,8 @@ class WatchService:
         self._file_targets: list[Path] = []
         self._image_targets: list[Path] = []
         self.image_decoder = WechatImageDecoder(
-            settings.cache_path / "wechat_image_keys.json"
+            settings.cache_path / "wechat_image_keys.json",
+            ffmpeg_path=settings.wechat.ffmpeg_path,
         )
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="didi-watch")
         self._pending: dict[str, Future[None]] = {}
@@ -144,7 +150,7 @@ class WatchService:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
     def submit(self, path: Path, *, assume_stable: bool = False) -> None:
-        if not self._should_process(path):
+        if not self._should_process(path, assume_stable=assume_stable):
             return
         key = str(path)
         with self._lock:
@@ -162,7 +168,15 @@ class WatchService:
             return False
         return any(path.is_relative_to(target) for target in self._image_targets)
 
-    def _should_process(self, path: Path) -> bool:
+    @staticmethod
+    def _recently_written(path: Path) -> bool:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return False
+        return time.time() - mtime <= _LIVE_MAX_AGE_SECONDS
+
+    def _should_process(self, path: Path, *, assume_stable: bool = False) -> bool:
         name = path.name
         lower = name.lower()
         if lower in _SKIP_NAMES or name.startswith("~$"):
@@ -171,13 +185,18 @@ class WatchService:
         if suffix == ".dat":
             if not self.settings.wechat.decode_dat_images:
                 return False
-            return self._is_image_dat(path)
+            if not self._is_image_dat(path):
+                return False
+            return assume_stable or self._recently_written(path)
 
         base = next(
             (target for target in self._file_targets if path.is_relative_to(target)), None
         )
-        if base is not None and _is_excluded(path, base):
-            return False
+        if base is not None:
+            if _is_excluded(path, base):
+                return False
+            if not assume_stable and not self._recently_written(path):
+                return False
         if any(fnmatch.fnmatch(lower, pattern.lower()) for pattern in self.settings.wechat.ignore_globs):
             return False
         return suffix in _SUPPORTED_SUFFIXES
@@ -196,6 +215,15 @@ class WatchService:
             # 回填时文件通常已落盘；仍做一次短稳定检测，避免复制半截文件。
             if not self._await_stable(path, assume_stable):
                 return
+            # 访问时间变化也会触发 modified 事件；同一路径同一大小说明已经
+            # 入库过，不必再完整读一遍算 SHA。
+            existing = self.ingest.find_by_source(path)
+            if existing is not None:
+                try:
+                    if existing.size_bytes == path.stat().st_size:
+                        return
+                except OSError:
+                    return
             discovered_at = None
             if assume_stable:
                 # 回填的是微信里已有的文件：用文件时间排序，避免全按“现在”排。

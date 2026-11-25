@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,10 @@ from app.ingest.wechat_image import (
     V2_MAGIC,
     ImageKeys,
     WechatImageDecoder,
-    WechatImageError,
     _find_uin_key,
+    _hevc_offset,
     _normalize_wxid,
+    _resolve_ffmpeg,
     _xor_key_candidates,
     decode_dat_bytes,
 )
@@ -58,12 +60,77 @@ def test_decode_v1_uses_fixed_key():
     assert blob == image
 
 
-def test_rejects_wxgf_images():
+def test_returns_wxgf_container_untouched():
     image = b"wxgf" + b"\x00" * 64
     data = _v2_container(image)
 
-    with pytest.raises(WechatImageError):
-        decode_dat_bytes(data, ImageKeys(_KEY, _XOR))
+    blob, fmt = decode_dat_bytes(data, ImageKeys(_KEY, _XOR))
+
+    assert fmt == "wxgf"
+    assert blob == image
+
+
+def test_hevc_offset_prefers_vps_over_false_start_code():
+    blob = b"wxgf" + b"\x00\x00\x01\x08" + b"\x00\x00\x00\x01\x40\x01"
+
+    assert _hevc_offset(blob) == 8
+
+
+def test_hevc_offset_falls_back_to_parameter_set():
+    blob = b"wxgf" + b"\x00\x00\x00\x01\x42\x01"
+
+    assert _hevc_offset(blob) == 4
+
+
+def test_hevc_offset_falls_back_to_any_start_code():
+    blob = b"wxgf" + b"\x00\x00\x00\x01\x08\x01"
+
+    assert _hevc_offset(blob) == 4
+
+
+def test_decode_wxgf_with_ffmpeg(tmp_path, monkeypatch):
+    ffmpeg = _resolve_ffmpeg()
+    if ffmpeg is None:
+        pytest.skip("ffmpeg 不可用")
+    generated = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x48:rate=1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx265",
+            "-f",
+            "hevc",
+            "pipe:1",
+        ],
+        capture_output=True,
+    )
+    if generated.returncode != 0 or not generated.stdout:
+        pytest.skip("当前 ffmpeg 不能生成 HEVC")
+
+    account = tmp_path / "wxid_test_0e42"
+    img_dir = account / "msg" / "attach" / "session" / "2026-11" / "Img"
+    img_dir.mkdir(parents=True)
+    base = img_dir / "abc.dat"
+    base.write_bytes(_v2_container(b"wxgf" + b"\x00" * 30 + generated.stdout))
+
+    decoder = WechatImageDecoder(tmp_path / "keys.json", ffmpeg_path=ffmpeg)
+    monkeypatch.setattr(decoder, "_keys_for", lambda _account: ImageKeys(_KEY, _XOR))
+
+    decoded = decoder.decode_base(base)
+
+    assert decoded is not None
+    assert decoded.format == "png"
+    assert decoded.source == base
+    with Image.open(io.BytesIO(decoded.data)) as image:
+        assert image.size == (64, 48)
 
 
 def test_find_uin_key_from_account_suffix():
