@@ -17,6 +17,34 @@ import mascotArt from '../assets/proto/mascot.png';
 const store = useAppStore();
 const tab = ref<'recent' | 'doc' | 'image'>('recent');
 const search = ref('');
+// 「查看全部会话图片」的悬停说明：只显示接收名单内的图片，其余会话数量仅在浮层里提示。
+const sourceHint = computed(() => {
+  if (store.showAllImages) {
+    return '正在显示全部图片，包含未接收的群/人。';
+  }
+  return store.hiddenImageCount
+    ? `只显示接收名单里的图片，其他会话还有 ${store.hiddenImageCount} 张。`
+    : '只显示接收名单里的图片。';
+});
+
+// 悬停提示挂到 body 上，避免被文件卡片里的 transform/z-index 元素遮挡。
+const sourceTip = ref<{ right: number; top: number } | null>(null);
+
+function showSourceTip(event: Event): void {
+  const target = event.currentTarget as HTMLElement | null;
+  if (!target) {
+    return;
+  }
+  const rect = target.getBoundingClientRect();
+  sourceTip.value = {
+    right: window.innerWidth - rect.right,
+    top: rect.bottom + 8,
+  };
+}
+
+function hideSourceTip(): void {
+  sourceTip.value = null;
+}
 const options = ref<PrintOptions>({
   paper: 'A4',
   color: 'mono',
@@ -456,30 +484,22 @@ async function printCollection(ids: string[]): Promise<void> {
           </label>
         </header>
 
-        <div class="tabs">
-          <button v-for="item in tabs" :key="item.key" type="button" class="tab" :class="{ active: tab === item.key }"
-            @click="tab = item.key">
-            <AppIcon :name="item.icon" :size="15" />
-            {{ item.label }}
-          </button>
-        </div>
+        <div class="tabs-row">
+          <div class="tabs">
+            <button v-for="item in tabs" :key="item.key" type="button" class="tab" :class="{ active: tab === item.key }"
+              @click="tab = item.key">
+              <AppIcon :name="item.icon" :size="15" />
+              {{ item.label }}
+            </button>
+          </div>
 
-        <div v-if="store.acceptedSessions.length" class="source-bar">
-          <template v-if="store.showAllImages">
-            <span>正在显示全部图片，包含未接收的群/人。</span>
-            <button type="button" class="source-action" @click="store.setShowAllImages(false)">
-              只看接收的群/人
-            </button>
-          </template>
-          <template v-else>
-            <span>
-              只显示接收名单里的图片<template v-if="store.hiddenImageCount">，其他会话还有
-              {{ store.hiddenImageCount }} 张</template>。
-            </span>
-            <button type="button" class="source-action" @click="store.setShowAllImages(true)">
-              查看全部图片
-            </button>
-          </template>
+          <button v-if="store.acceptedSessions.length" type="button" class="source-link"
+            :aria-label="store.showAllImages ? '点击只看接收的群/人' : '点击查看全部会话图片'"
+            :aria-describedby="sourceTip ? 'source-hint' : undefined" @mouseenter="showSourceTip"
+            @mouseleave="hideSourceTip" @focus="showSourceTip" @blur="hideSourceTip"
+            @click="store.setShowAllImages(!store.showAllImages)">
+            {{ store.showAllImages ? '只看接收的群/人' : '查看全部会话图片' }}
+          </button>
         </div>
 
         <div v-if="store.filesLoading && !store.files.length" class="empty-state">
@@ -488,17 +508,9 @@ async function printCollection(ids: string[]): Promise<void> {
         </div>
         <div v-else-if="gridEntries.length" class="file-grid">
           <template v-for="entry in gridEntries" :key="entry.key">
-            <ImageCollectionCard
-              v-if="entry.type === 'collection'"
-              :images="entry.images"
-              @open="openCollection(entry.images)"
-            />
-            <FileCard
-              v-else
-              :file="entry.file"
-              :selected="entry.file.id === selected?.id"
-              @select="store.selectFile"
-            />
+            <ImageCollectionCard v-if="entry.type === 'collection'" :images="entry.images"
+              @open="openCollection(entry.images)" />
+            <FileCard v-else :file="entry.file" :selected="entry.file.id === selected?.id" @select="store.selectFile" />
           </template>
         </div>
         <div v-else class="empty-state">
@@ -506,13 +518,8 @@ async function printCollection(ids: string[]): Promise<void> {
           <p>{{ search ? '没有找到匹配的文件' : '还没有收到文件，把作业发到微信或放进打印收件箱吧' }}</p>
         </div>
 
-        <input
-          ref="localFileInput"
-          class="hidden-file"
-          type="file"
-          :accept="LOCAL_FILE_ACCEPT"
-          @change="onLocalFilePicked"
-        />
+        <input ref="localFileInput" class="hidden-file" type="file" :accept="LOCAL_FILE_ACCEPT"
+          @change="onLocalFilePicked" />
         <button type="button" class="browse-note" :disabled="uploading" @click="browseLocalFile">
           <LoadingSpinner v-if="uploading" :size="13" label="正在读取文件" />
           <AppIcon v-else name="folder" :size="15" />
@@ -520,11 +527,7 @@ async function printCollection(ids: string[]): Promise<void> {
         </button>
       </div>
 
-      <FilePreview
-        :file="selected"
-        @adjust="openSelectedReview"
-        @changed="onReviewChanged"
-      />
+      <FilePreview :file="selected" @adjust="openSelectedReview" @changed="onReviewChanged" />
     </section>
 
     <section class="lower-grid">
@@ -553,33 +556,15 @@ async function printCollection(ids: string[]): Promise<void> {
       </aside>
     </section>
 
-    <ImageCollectionModal
-      :open="collectionOpen"
-      :images="collectionImages"
-      :busy="busy"
-      :accepted="collectionAccepted"
-      @close="closeCollection"
-      @print="printCollection"
-      @review="reviewCollection"
-      @toggle-accept="toggleCollectionAccept"
-    />
+    <ImageCollectionModal :open="collectionOpen" :images="collectionImages" :busy="busy" :accepted="collectionAccepted"
+      @close="closeCollection" @print="printCollection" @review="reviewCollection"
+      @toggle-accept="toggleCollectionAccept" />
 
-    <LocalFilePrintModal
-      :open="localOpen"
-      :file="localFile"
-      :busy="busy"
-      @close="closeLocalFile"
-      @print="printLocalFile"
-    />
+    <LocalFilePrintModal :open="localOpen" :file="localFile" :busy="busy" @close="closeLocalFile"
+      @print="printLocalFile" />
 
-    <ImageReviewModal
-      :open="reviewOpen"
-      :files="reviewFiles"
-      :busy="busy"
-      :lock-body="!collectionOpen"
-      @close="closeReview"
-      @changed="onReviewChanged"
-    />
+    <ImageReviewModal :open="reviewOpen" :files="reviewFiles" :busy="busy" :lock-body="!collectionOpen"
+      @close="closeReview" @changed="onReviewChanged" />
 
     <Teleport to="body">
       <Transition name="warning-fade">
@@ -615,6 +600,13 @@ async function printCollection(ids: string[]): Promise<void> {
         {{ toast.text }}
       </div>
     </Transition>
+
+    <Teleport to="body">
+      <div v-if="sourceTip" id="source-hint" class="source-tooltip" role="tooltip"
+        :style="{ right: `${sourceTip.right}px`, top: `${sourceTip.top}px` }">
+        {{ sourceHint }}
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -788,10 +780,20 @@ async function printCollection(ids: string[]): Promise<void> {
   outline: none;
 }
 
+.tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+
 .tabs {
   display: flex;
+  flex: none;
+  max-width: 100%;
   gap: 8px;
-  margin-bottom: 8px;
   overflow-x: auto;
 }
 
@@ -814,36 +816,53 @@ async function printCollection(ids: string[]): Promise<void> {
   color: #fff;
 }
 
-.source-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin: 0 0 8px;
-  padding: 7px 11px;
-  border: 1px solid #dbeafa;
-  border-radius: 8px;
-  background: #f4f9ff;
-  color: #5f7f9f;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.source-action {
+.source-link {
+  position: relative;
   margin-left: auto;
-  padding: 0;
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: #2f7cf6;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  cursor: pointer;
   white-space: nowrap;
-  text-decoration: none;
+  cursor: pointer;
 }
 
-.source-action:hover {
-  text-decoration: underline;
+.source-link:hover {
+  background: #eef6ff;
+  border-color: #dbeafa;
+}
+
+.source-tooltip {
+  /* Teleport 到 body 后使用 fixed 定位，避免被文件卡片等层叠上下文遮挡。 */
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  max-width: 300px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(20, 50, 83, 0.94);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.6;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.source-tooltip::before {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  right: 16px;
+  border: 5px solid transparent;
+  border-top-width: 0;
+  border-bottom-color: rgba(20, 50, 83, 0.94);
 }
 
 .file-grid {
@@ -1140,7 +1159,7 @@ async function printCollection(ids: string[]): Promise<void> {
     margin-bottom: 6px;
   }
 
-  .tabs {
+  .tabs-row {
     margin-bottom: 6px;
   }
 

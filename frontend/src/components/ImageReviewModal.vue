@@ -554,7 +554,8 @@ function markFailed(fileId: string): void {
 
 .review-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  /* 980px 弹窗内容区约 936px：4 列（每列约 225px），窄屏自动降为 3/2/1 列。 */
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 12px;
 }
 

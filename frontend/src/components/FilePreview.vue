@@ -217,12 +217,9 @@ const summary = computed(() => {
   <section class="preview-card">
     <header class="card-head">
       <h2>文件预览</h2>
-      <span v-if="effectivePageCount > 1" class="page-pill">{{ page }} / {{ effectivePageCount }}</span>
-    </header>
-
-    <div v-if="props.file" class="preview-body">
-      <div v-if="showToggle" class="preview-tools">
-        <div class="variant-toggle" role="group" aria-label="预览方式">
+      <div class="head-right">
+        <span v-if="effectivePageCount > 1" class="page-pill">{{ page }} / {{ effectivePageCount }}</span>
+        <div v-if="props.file && showToggle" class="variant-toggle" role="group" aria-label="预览方式">
           <button
             type="button"
             :class="{ active: variant === 'processed' }"
@@ -239,7 +236,9 @@ const summary = computed(() => {
           </button>
         </div>
       </div>
+    </header>
 
+    <div v-if="props.file" class="preview-body">
       <div class="canvas">
         <img
           v-if="!loading && !error && effectivePageCount > 0"
@@ -336,6 +335,7 @@ const summary = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin-bottom: 10px;
 }
 
@@ -343,6 +343,14 @@ const summary = computed(() => {
   margin: 0;
   font-size: 18px;
   color: #17324d;
+}
+
+.head-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .page-pill {
@@ -360,13 +368,6 @@ const summary = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.preview-tools {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: 26px;
 }
 
 .variant-toggle {
