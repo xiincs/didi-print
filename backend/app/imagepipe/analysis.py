@@ -31,9 +31,9 @@ except ImportError:  # pragma: no cover - 依赖缺失时的兜底
 
 logger = logging.getLogger(__name__)
 
-REPORT_VERSION = 6
+REPORT_VERSION = 7
 # 渲染/排版逻辑的版本；调整渲染代码时递增，强制预览缓存失效。
-RENDER_VERSION = 5
+RENDER_VERSION = 6
 ANALYSIS_MAX_EDGE = 1200
 
 Severity = Literal["notice", "confirm"]
@@ -127,6 +127,8 @@ class ImageReport:
     frame_paper_ratio: float = 0.0
     # 检测到的纸张本身的长短边比；横拍单页约 1.3~1.8，左右摊开通常 >2。
     page_aspect: float | None = None
+    # 按四角把纸张拉直后，四边仍然“像纸”的最低比例；决定裁边后能否做白底黑字。
+    page_border_paper_ratio: float = 0.0
     page_quad: PageQuad | None = None
     two_page: TwoPageInfo | None = None
     # 可选的 DeepSeek 视觉辅助结果；只用在本机规则难判的横拍单页上。
@@ -156,6 +158,7 @@ class ImageReport:
             "shadow_score": round(self.shadow_score, 4),
             "frame_paper_ratio": round(self.frame_paper_ratio, 4),
             "page_aspect": round(self.page_aspect, 3) if self.page_aspect is not None else None,
+            "page_border_paper_ratio": round(self.page_border_paper_ratio, 4),
             "page_quad": self.page_quad.to_dict() if self.page_quad else None,
             "two_page": self.two_page.to_dict() if self.two_page else None,
             "vision_page_count": self.vision_page_count,
@@ -203,6 +206,9 @@ class ImageReport:
                     float(data["page_aspect"])
                     if data.get("page_aspect") is not None
                     else None
+                ),
+                page_border_paper_ratio=float(
+                    data.get("page_border_paper_ratio", 0)
                 ),
                 page_quad=PageQuad.from_dict(data["page_quad"])
                 if isinstance(data.get("page_quad"), dict)
@@ -310,6 +316,54 @@ def _page_geometry(quad: PageQuad, width: int, height: int) -> tuple[float, bool
     short = max(1.0, min(max(top, bottom), max(left, right)))
     horizontal = max(top, bottom) >= max(left, right)
     return long / short, horizontal
+
+
+def _page_border_paper_ratio(gray: Any, hsv: Any, quad: PageQuad | None) -> float:
+    """把纸张按四角拉直后，四边仍然像纸的最低比例。
+
+    裁边后如果边缘还是键盘/桌面/黑边，就不适合做白底黑字；
+    只有拉直后四边都是纸，才安全套用文档归一化。
+    """
+    if quad is None or cv2 is None:
+        return 0.0
+    height, width = gray.shape[:2]
+    points = np.array(
+        [[x * width, y * height] for x, y in quad.points], dtype="float32"
+    )
+    ordered = _order_quad(points)
+    tl, tr, br, bl = ordered
+    out_width = int(round(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))))
+    out_height = int(round(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr))))
+    if out_width < 80 or out_height < 80:
+        return 0.0
+    scale = min(1.0, 360.0 / float(max(out_width, out_height)))
+    out_width = max(1, int(out_width * scale))
+    out_height = max(1, int(out_height * scale))
+    destination = np.array(
+        [
+            [0, 0],
+            [out_width - 1, 0],
+            [out_width - 1, out_height - 1],
+            [0, out_height - 1],
+        ],
+        dtype="float32",
+    )
+    matrix = cv2.getPerspectiveTransform(ordered, destination)
+    warped_gray = cv2.warpPerspective(
+        gray, matrix, (out_width, out_height), borderMode=cv2.BORDER_REPLICATE
+    )
+    warped_sat = cv2.warpPerspective(
+        hsv[:, :, 1], matrix, (out_width, out_height), borderMode=cv2.BORDER_REPLICATE
+    )
+    border = max(2, int(min(out_width, out_height) * 0.03))
+    paper = (warped_gray >= 110) & (warped_sat <= 90)
+    ratios = (
+        float(paper[:border, :].mean()),
+        float(paper[out_height - border :, :].mean()),
+        float(paper[:, :border].mean()),
+        float(paper[:, out_width - border :].mean()),
+    )
+    return min(ratios)
 
 
 def _side_support(quad: Any, edges: Any) -> float:
@@ -675,8 +729,10 @@ def analyze_image(path: Path, settings: "Settings | None" = None) -> ImageReport
 
     page_aspect = None
     page_horizontal = False
+    page_border_paper_ratio = 0.0
     if quad is not None:
         page_aspect, page_horizontal = _page_geometry(quad, width, height)
+        page_border_paper_ratio = _page_border_paper_ratio(gray, hsv, quad)
 
     vision = None
     if (
@@ -807,7 +863,17 @@ def analyze_image(path: Path, settings: "Settings | None" = None) -> ImageReport
         quad is not None
         and quad.confidence >= 0.68
         and 0.30 <= quad.area_ratio <= 0.975
-        and _crop_is_safe(gray, edges, quad)
+        and (
+            _crop_is_safe(gray, edges, quad)
+            # 纸张占画面大部分、且是单页时，即使纸贴边也值得裁：
+            # 透视拉直不会比原图丢更多内容，反而能去掉桌面/键盘。
+            or (
+                doc_type == "document"
+                and quad.area_ratio >= 0.6
+                and page_aspect is not None
+                and page_aspect < 1.9
+            )
+        )
     )
     suggested_split = two_page is not None and two_page.confidence >= 0.68
 
@@ -865,6 +931,7 @@ def analyze_image(path: Path, settings: "Settings | None" = None) -> ImageReport
         shadow_score=shadow_score,
         frame_paper_ratio=frame_paper_ratio,
         page_aspect=page_aspect,
+        page_border_paper_ratio=page_border_paper_ratio,
         page_quad=quad,
         two_page=two_page,
         vision_page_count=vision.page_count if vision is not None else None,

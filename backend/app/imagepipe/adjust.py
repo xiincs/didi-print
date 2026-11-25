@@ -170,12 +170,15 @@ def build_plan(
     rotation = adjustment.rotation or report.suggested_rotation
     # 文档做去阴影/白底归一，照片只做轻度色调，两者共用 enhance 开关。
     enhance = settings.image.enhance
-    # 只有纸面确实占满画幅，或本机安全裁切成功时才做整图白底黑字。
-    # AI 辅助裁出的页面边缘可能带键盘/桌面，保留轻度增强更稳。
+    # 只有纸面确实占满画幅，或裁切后四边仍然是纸时才做白底黑字。
+    # 如果拉直后的边缘还带键盘/桌面/黑边，保留轻度增强，避免压出黑块。
     cleanup = (
         enhance
         and report.doc_type == "document"
-        and ((crop and report.suggested_crop) or report.frame_paper_ratio >= 0.6)
+        and (
+            report.frame_paper_ratio >= 0.6
+            or (crop and report.page_border_paper_ratio >= 0.5)
+        )
     )
 
     actions: list[str] = []

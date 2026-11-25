@@ -84,6 +84,8 @@ def test_tilted_page_is_detected_and_cropped(settings, tmp_path) -> None:
     assert report.page_quad.confidence >= 0.7
     assert report.page_quad.angle >= 3
     assert report.suggested_crop is True
+    # 拉直后四边都是纸，裁边后可以安全做白底黑字。
+    assert report.page_border_paper_ratio > 0.5
 
     plan = build_plan(report, ImageAdjustment(), settings)
     assert plan.crop is True
@@ -222,6 +224,38 @@ def test_vision_hint_parsing() -> None:
 
     assert _parse_hint("") is None
     assert _parse_hint("not json") is None
+
+
+def test_cleanup_requires_clean_page_borders_after_crop(settings) -> None:
+    quad = PageQuad(
+        points=[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+        confidence=0.8,
+        angle=0,
+        area_ratio=0.64,
+        perspective=0,
+    )
+    clean = _report(
+        suggested_crop=True,
+        page_quad=quad,
+        page_aspect=1.4,
+        page_border_paper_ratio=0.9,
+    )
+    plan = build_plan(clean, ImageAdjustment(), settings)
+    assert plan.crop is True
+    assert plan.cleanup is True
+    assert "白底黑字" in plan.actions
+
+    dirty = _report(
+        suggested_crop=True,
+        page_quad=quad,
+        page_aspect=1.4,
+        page_border_paper_ratio=0.1,
+    )
+    plan = build_plan(dirty, ImageAdjustment(), settings)
+    assert plan.crop is True
+    assert plan.cleanup is False
+    assert "白底黑字" not in plan.actions
+    assert "轻度增强" in plan.actions
 
 
 def test_manual_split_falls_back_to_center(settings) -> None:
