@@ -303,9 +303,8 @@ function openSelectedReview(): void {
 }
 
 function reviewCollection(): void {
-  const files = [...collectionImages.value];
-  closeCollection();
-  openReview(files);
+  // 保留图片集窗口：图片检查单盖在它上面，点“完成”后回到图片集。
+  openReview([...collectionImages.value]);
 }
 const collectionAccepted = computed(() => {
   const key = collectionImages.value[0]?.group_key;
@@ -577,6 +576,7 @@ async function printCollection(ids: string[]): Promise<void> {
       :open="reviewOpen"
       :files="reviewFiles"
       :busy="busy"
+      :lock-body="!collectionOpen"
       @close="closeReview"
       @changed="onReviewChanged"
     />

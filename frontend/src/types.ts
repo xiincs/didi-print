@@ -47,6 +47,8 @@ export interface ImageReport {
   crop: boolean;
   split: boolean;
   split_available: boolean;
+  corners: number[][] | null;
+  detected_corners: number[][] | null;
   revision: string;
   actions: string[];
   issues: ImageIssue[];
@@ -63,6 +65,7 @@ export interface ImageAdjustmentPatch {
   rotation?: 0 | 90 | 180 | 270;
   crop?: 'auto' | 'none';
   split?: 'auto' | 'always' | 'never';
+  corners?: number[][] | null;
 }
 
 export interface WechatSession {

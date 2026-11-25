@@ -334,6 +334,12 @@ def _build_image_report(
         rotation=plan.rotation,
         crop=plan.crop,
         split=plan.split,
+        corners=adjustment.corners,
+        detected_corners=(
+            report.page_quad.points
+            if report is not None and report.page_quad is not None
+            else None
+        ),
         split_available=(
             plan.split
             or (report is not None and report.two_page is not None)

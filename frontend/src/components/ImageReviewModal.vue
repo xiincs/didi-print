@@ -2,12 +2,15 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { FileItem, ImageReport } from '../types';
 import { api } from '../api/client';
+import ImageCornersModal from './ImageCornersModal.vue';
 import LoadingSpinner from './LoadingSpinner.vue';
 
 const props = defineProps<{
   open: boolean;
   files: FileItem[];
   busy?: boolean;
+  // 从图片集上方打开时，由图片集继续锁定页面滚动，关闭检查单后回到图片集。
+  lockBody?: boolean;
 }>();
 
 const emit = defineEmits<{ close: []; changed: [] }>();
@@ -18,6 +21,7 @@ const loading = ref(false);
 const saving = ref<string | null>(null);
 const error = ref('');
 const changed = ref(false);
+const cornerFile = ref<FileItem | null>(null);
 let requestSeq = 0;
 
 const images = computed(() => props.files.filter((file) => file.kind === 'image'));
@@ -29,22 +33,32 @@ const analyzedCount = computed(
   () => images.value.filter((file) => reports.value[file.id]?.analyzed).length,
 );
 
+function locksBody(): boolean {
+  return props.lockBody !== false;
+}
+
 watch(
   () => props.open,
   (open) => {
     if (open) {
       void load();
-      document.body.style.overflow = 'hidden';
+      if (locksBody()) {
+        document.body.style.overflow = 'hidden';
+      }
       window.addEventListener('keydown', onKeydown);
     } else {
-      document.body.style.overflow = '';
+      if (locksBody()) {
+        document.body.style.overflow = '';
+      }
       window.removeEventListener('keydown', onKeydown);
     }
   },
 );
 
 onBeforeUnmount(() => {
-  document.body.style.overflow = '';
+  if (locksBody()) {
+    document.body.style.overflow = '';
+  }
   window.removeEventListener('keydown', onKeydown);
 });
 
@@ -83,6 +97,8 @@ async function load(): Promise<void> {
               crop: false,
               split: false,
               split_available: false,
+              corners: null,
+              detected_corners: null,
               revision: file.image?.revision ?? '',
               actions: [],
               issues: [],
@@ -166,6 +182,22 @@ function toggleCrop(file: FileItem): void {
     return;
   }
   void patch(file, { crop: report.crop ? 'none' : 'auto' });
+}
+
+function openCorners(file: FileItem): void {
+  if (!reports.value[file.id]) {
+    return;
+  }
+  cornerFile.value = file;
+}
+
+async function onCornersSaved(): Promise<void> {
+  await load();
+  changed.value = true;
+}
+
+function closeCorners(): void {
+  cornerFile.value = null;
 }
 
 async function setAll(mode: 'auto' | 'original'): Promise<void> {
@@ -349,6 +381,14 @@ function markFailed(fileId: string): void {
                         >
                           {{ reports[file.id].crop ? '不裁边' : '裁到纸边' }}
                         </button>
+                        <button
+                          type="button"
+                          class="card-button"
+                          :disabled="saving !== null"
+                          @click="openCorners(file)"
+                        >
+                          {{ reports[file.id].corners ? '修改四角' : '手动四角' }}
+                        </button>
                       </template>
                     </div>
                   </template>
@@ -368,6 +408,14 @@ function markFailed(fileId: string): void {
       </div>
     </Transition>
   </Teleport>
+
+  <ImageCornersModal
+    :open="cornerFile !== null"
+    :file="cornerFile"
+    :report="cornerFile ? reports[cornerFile.id] ?? null : null"
+    @close="closeCorners"
+    @saved="onCornersSaved"
+  />
 </template>
 
 <style scoped>

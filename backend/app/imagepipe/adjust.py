@@ -29,6 +29,49 @@ logger = logging.getLogger(__name__)
 A4_MM = (210.0, 297.0)
 
 
+def _polygon_area(points: list[list[float]]) -> float:
+    total = 0.0
+    for index, (x1, y1) in enumerate(points):
+        x2, y2 = points[(index + 1) % len(points)]
+        total += x1 * y2 - x2 * y1
+    return abs(total) / 2.0
+
+
+def normalize_corners(value: Any) -> list[list[float]] | None:
+    """校验并规范化手动四角（归一化坐标，左上/右上/右下/左下）。
+
+    允许任意凸四边形，不要求矩形；自交、凹形或面积过小的一律拒绝，
+    避免透视变换把页面翻折。
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    points: list[list[float]] = []
+    for item in value:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        try:
+            x, y = float(item[0]), float(item[1])
+        except (TypeError, ValueError):
+            return None
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            return None
+        points.append([x, y])
+    if _polygon_area(points) < 0.005:
+        return None
+    signs: list[float] = []
+    for index in range(4):
+        ax, ay = points[index]
+        bx, by = points[(index + 1) % 4]
+        cx, cy = points[(index + 2) % 4]
+        signs.append((bx - ax) * (cy - by) - (by - ay) * (cx - bx))
+    if not (
+        all(sign > 1e-9 for sign in signs)
+        or all(sign < -1e-9 for sign in signs)
+    ):
+        return None
+    return points
+
+
 @dataclass(frozen=True)
 class ImageAdjustment:
     """用户对单张图片的覆盖设置；默认全部交给自动判断。"""
@@ -37,6 +80,8 @@ class ImageAdjustment:
     rotation: int = 0  # 0 | 90 | 180 | 270，顺时针
     crop: str = "auto"  # auto | none
     split: str = "auto"  # auto | always | never
+    # 手动四角：归一化坐标，顺序为左上、右上、右下、左下；None 表示自动。
+    corners: list[list[float]] | None = None
 
     @classmethod
     def from_meta(cls, meta: dict[str, Any] | None) -> ImageAdjustment:
@@ -53,7 +98,13 @@ class ImageAdjustment:
             if value.get("split") in {"auto", "always", "never"}
             else "auto"
         )
-        return cls(mode=str(mode), rotation=int(rotation), crop=str(crop), split=str(split))
+        return cls(
+            mode=str(mode),
+            rotation=int(rotation),
+            crop=str(crop),
+            split=str(split),
+            corners=normalize_corners(value.get("corners")),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +112,7 @@ class ImageAdjustment:
             "rotation": self.rotation,
             "crop": self.crop,
             "split": self.split,
+            "corners": self.corners,
         }
 
     def merged(self, patch: dict[str, Any]) -> ImageAdjustment:
@@ -68,6 +120,9 @@ class ImageAdjustment:
         for key in ("mode", "rotation", "crop", "split"):
             if patch.get(key) is not None:
                 data[key] = patch[key]
+        if "corners" in patch and patch.get("corners") is not None:
+            # 传空数组表示清除手动四角、恢复自动。
+            data["corners"] = patch["corners"]
         return ImageAdjustment.from_meta({"image_adjustment": data})
 
 
@@ -83,10 +138,26 @@ class AdjustmentPlan:
     # 否则桌面、背景、瓶子等会被压成大片黑白噪声。
     cleanup: bool
     actions: list[str]
+    # 用户手动框选的四角；存在时优先于自动检测的 page_quad。
+    quad: PageQuad | None = None
 
     @property
     def page_count(self) -> int:
         return 2 if self.split else 1
+
+
+def _manual_quad(corners: list[list[float]] | None) -> PageQuad | None:
+    if not corners or cv2 is None or np is None:
+        return None
+    points = np.array(corners, dtype="float32").reshape(4, 2)
+    ordered = _order_points(points)
+    return PageQuad(
+        points=[[float(x), float(y)] for x, y in ordered],
+        confidence=1.0,
+        angle=0.0,
+        area_ratio=_polygon_area(corners),
+        perspective=0.0,
+    )
 
 
 def _split_ratio(report: ImageReport) -> float | None:
@@ -150,7 +221,13 @@ def build_plan(
             actions=["按原图打印"],
         )
 
-    crop = (
+    manual_quad = _manual_quad(adjustment.corners)
+    manual_crop = (
+        settings.image.auto_optimize
+        and adjustment.crop != "none"
+        and manual_quad is not None
+    )
+    auto_crop = (
         settings.image.auto_optimize
         and adjustment.crop != "none"
         and report.page_quad is not None
@@ -166,12 +243,13 @@ def build_plan(
             )
         )
     )
+    crop = manual_crop or auto_crop
     split = _decide_split(report, adjustment, settings)
     rotation = adjustment.rotation or report.suggested_rotation
     # 文档做去阴影/白底归一，照片只做轻度色调，两者共用 enhance 开关。
     enhance = settings.image.enhance
     # 只有纸面确实占满画幅，或裁切后四边仍然是纸时才做白底黑字。
-    # 如果拉直后的边缘还带键盘/桌面/黑边，保留轻度增强，避免压出黑块。
+    # 手动四角也沿用这条像素判断：页面边缘如果还有书脊/阴影，强行白底会出黑块。
     cleanup = (
         enhance
         and report.doc_type == "document"
@@ -182,14 +260,16 @@ def build_plan(
     )
 
     actions: list[str] = []
-    quad = report.page_quad
+    quad = manual_quad or report.page_quad
     if rotation:
         actions.append(
             "自动摆正方向" if adjustment.rotation == 0 else f"旋转 {rotation}°"
         )
-    if crop and quad is not None and (quad.angle > 0.8 or quad.perspective > 0.035):
-        actions.append("摆正")
-    if crop:
+    if manual_crop:
+        actions.append("手动裁边")
+    elif crop:
+        if quad is not None and (quad.angle > 0.8 or quad.perspective > 0.035):
+            actions.append("摆正")
         actions.append("裁到纸边")
     if split:
         actions.append("拆成两页")
@@ -213,6 +293,7 @@ def build_plan(
         enhance=enhance,
         cleanup=cleanup,
         actions=actions,
+        quad=manual_quad,
     )
 
 
@@ -376,9 +457,10 @@ def render_pages(
         page = resize_long_edge(image, max_long_edge)
         return [page.convert("L") if grayscale else page]
 
-    if plan.crop and report is not None and report.page_quad is not None:
+    crop_quad = plan.quad or (report.page_quad if report is not None else None)
+    if plan.crop and crop_quad is not None:
         try:
-            image = _warp_page(image, report.page_quad, max_long_edge)
+            image = _warp_page(image, crop_quad, max_long_edge)
         except Exception:
             logger.exception("图片透视裁切失败，改用整张图片")
 

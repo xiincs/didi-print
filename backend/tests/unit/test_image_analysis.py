@@ -11,6 +11,7 @@ from app.imagepipe.adjust import (
     build_plan,
     compose_page,
     effective_page_count,
+    normalize_corners,
     render_file_pages,
 )
 from app.imagepipe.analysis import (
@@ -256,6 +257,34 @@ def test_cleanup_requires_clean_page_borders_after_crop(settings) -> None:
     assert plan.cleanup is False
     assert "白底黑字" not in plan.actions
     assert "轻度增强" in plan.actions
+
+
+def test_manual_corners_validate_and_build_plan(settings) -> None:
+    corners = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+    assert normalize_corners(corners) == corners
+    # 交叉/凹形四边形应被拒绝。
+    assert normalize_corners([[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]]) is None
+    assert normalize_corners([[0.1, 0.1], [0.9, 0.1]]) is None
+
+    adjustment = ImageAdjustment.from_meta(
+        {"image_adjustment": {"corners": corners}}
+    )
+    assert adjustment.corners == corners
+    assert adjustment.to_dict()["corners"] == corners
+
+    report = _report(
+        page_quad=None,
+        suggested_crop=False,
+        page_border_paper_ratio=0.9,
+    )
+    plan = build_plan(report, adjustment, settings)
+    assert plan.crop is True
+    assert plan.quad is not None
+    assert "手动裁边" in plan.actions
+    assert "白底黑字" in plan.actions
+
+    cleared = adjustment.merged({"corners": []})
+    assert cleared.corners is None
 
 
 def test_manual_split_falls_back_to_center(settings) -> None:

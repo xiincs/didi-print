@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.content.models import CustomDocument, PoemOptions, PoemSearchHit
-from app.imagepipe.adjust import ImageAdjustment
+from app.imagepipe.adjust import ImageAdjustment, normalize_corners
 from app.imagepipe.analysis import ImageReport, image_revision
 from app.printing.base import PrinterCapabilities, PrinterStatus, PrintOptions
 from app.storage.models import ChatMessageRecord, FileRecord, PrintJobRecord
@@ -109,6 +109,9 @@ class ImageReportOut(BaseModel):
     split: bool = False
     # 没有检测到中缝时，宽横图仍允许手动拆成两页。
     split_available: bool = False
+    # 用户手动四角（归一化，TL/TR/BR/BL）与自动检测到的四角，供前端编辑器使用。
+    corners: list[list[float]] | None = None
+    detected_corners: list[list[float]] | None = None
     revision: str = ""
     actions: list[str] = Field(default_factory=list)
     issues: list[ImageIssueOut] = Field(default_factory=list)
@@ -121,6 +124,20 @@ class ImageAdjustmentIn(BaseModel):
     rotation: Literal[0, 90, 180, 270] | None = None
     crop: Literal["auto", "none"] | None = None
     split: Literal["auto", "always", "never"] | None = None
+    # 传空数组表示清除手动四角，恢复自动检测。
+    corners: list[list[float]] | None = None
+
+    @field_validator("corners")
+    @classmethod
+    def _validate_corners(
+        cls, value: list[list[float]] | None
+    ) -> list[list[float]] | None:
+        if value is None or value == []:
+            return value
+        normalized = normalize_corners(value)
+        if normalized is None:
+            raise ValueError("四角必须是四个不交叉、面积有效的点")
+        return normalized
 
 
 class FileListOut(BaseModel):
