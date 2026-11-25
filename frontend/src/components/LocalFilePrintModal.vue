@@ -25,6 +25,7 @@ function freshOptions(): PrintOptions {
     fit: 'fit',
     orientation: 'portrait',
     page_range: null,
+    reverse_order: false,
   };
 }
 

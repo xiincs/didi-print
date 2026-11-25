@@ -12,6 +12,7 @@ const props = defineProps<{
 }>();
 
 const pageRange = defineModel<string | null>({ required: true });
+const reverseOrder = defineModel<boolean>('reverse', { default: false });
 const emit = defineEmits<{ close: [] }>();
 
 const THUMB_WIDTH = 360;
@@ -20,6 +21,7 @@ const pageCount = ref(0);
 const countLoading = ref(false);
 const countError = ref('');
 const selected = ref<number[]>([]);
+const reverse = ref(false);
 const text = ref('');
 const textError = ref('');
 const failedPages = ref<number[]>([]);
@@ -248,12 +250,13 @@ const canConfirm = computed(() => {
 });
 
 const confirmLabel = computed(() => {
+  const order = reverse.value ? ' · 倒序' : '';
   if (total.value && selected.value.length) {
     return allSelected.value
-      ? `确定（全部 ${pageCount.value} 页）`
-      : `确定（已选 ${selected.value.length} 页）`;
+      ? `确定（全部 ${pageCount.value} 页${order}）`
+      : `确定（已选 ${selected.value.length} 页${order}）`;
   }
-  return '确定';
+  return reverse.value ? '确定（倒序）' : '确定';
 });
 
 const inputPlaceholder = computed(() =>
@@ -314,6 +317,7 @@ function confirm(): void {
     const raw = text.value.trim();
     pageRange.value = raw ? formatPageRange(selected.value) : null;
   }
+  reverseOrder.value = reverse.value;
   emit('close');
 }
 
@@ -331,6 +335,7 @@ watch(
   () => props.open,
   (open) => {
     if (open) {
+      reverse.value = Boolean(reverseOrder.value);
       previousOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       window.addEventListener('keydown', onKeydown, true);
@@ -441,6 +446,27 @@ onBeforeUnmount(() => {
                 @click="quickSelect('invert')"
               >
                 反选
+              </button>
+            </div>
+            <div class="order-group" role="group" aria-label="打印顺序">
+              <button
+                type="button"
+                class="order-button"
+                :class="{ active: !reverse }"
+                :aria-pressed="!reverse"
+                @click="reverse = false"
+              >
+                正序
+              </button>
+              <button
+                type="button"
+                class="order-button"
+                :class="{ active: reverse }"
+                :aria-pressed="reverse"
+                title="从最后一页往前打印"
+                @click="reverse = true"
+              >
+                倒序
               </button>
             </div>
             <span v-if="pageCount" class="selected-count">
@@ -690,6 +716,37 @@ onBeforeUnmount(() => {
 .quick-button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.order-group {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 999px;
+  background: #eef5ff;
+}
+
+.order-button {
+  border: none;
+  border-radius: 999px;
+  padding: 0 12px;
+  background: transparent;
+  color: #5f7f9f;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.order-button:hover:not(.active) {
+  color: #2f7cf6;
+}
+
+.order-button.active {
+  background: #fff;
+  color: #2f7cf6;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(31, 111, 237, 0.16);
 }
 
 .selected-count {

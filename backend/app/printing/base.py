@@ -59,6 +59,9 @@ class PrintOptions(BaseModel):
     fit: FitMode = FitMode.FIT
     orientation: Orientation = Orientation.PORTRAIT
     page_range: str | None = None
+    reverse_order: bool = Field(
+        default=False, description="是否按页码从大到小打印。"
+    )
 
 
 class PrinterCapabilities(BaseModel):

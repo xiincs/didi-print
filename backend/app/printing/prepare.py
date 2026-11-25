@@ -151,7 +151,11 @@ class PrintPipeline:
 
         output = work_dir / "print.pdf"
         page_count = self._merge(
-            parts, output, options.page_range, orientation=options.orientation
+            parts,
+            output,
+            options.page_range,
+            orientation=options.orientation,
+            reverse_order=options.reverse_order,
         )
         logger.info(
             "打印 PDF 已准备：%s（%d 页，%d 个片段）", output, page_count, len(parts)
@@ -212,6 +216,7 @@ class PrintPipeline:
         page_range: str | None,
         *,
         orientation: Orientation = Orientation.PORTRAIT,
+        reverse_order: bool = False,
     ) -> int:
         try:
             import pymupdf
@@ -227,8 +232,15 @@ class PrintPipeline:
                             "有 PDF 需要密码，暂时不能打印；请另存为无密码 PDF。"
                         )
                     merged.insert_pdf(document)
-            if page_range:
-                merged.select(parse_page_range(page_range, merged.page_count))
+            pages = (
+                parse_page_range(page_range, merged.page_count)
+                if page_range
+                else list(range(merged.page_count))
+            )
+            if reverse_order:
+                pages.reverse()
+            if page_range or reverse_order:
+                merged.select(pages)
             if orientation is Orientation.LANDSCAPE:
                 for page in merged:
                     if page.rect.width < page.rect.height:

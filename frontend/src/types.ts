@@ -37,6 +37,7 @@ export interface PrintOptions {
   fit: 'fit' | 'actual';
   orientation: 'portrait' | 'landscape';
   page_range?: string | null;
+  reverse_order?: boolean;
 }
 
 export type Intent =

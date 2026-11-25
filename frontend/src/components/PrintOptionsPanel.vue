@@ -20,6 +20,13 @@ const pageRange = computed<string | null>({
   },
 });
 
+const reverseOrder = computed<boolean>({
+  get: () => Boolean(options.value.reverse_order),
+  set: (value) => {
+    options.value = { ...options.value, reverse_order: value };
+  },
+});
+
 const hasPageRange = computed(() => Boolean(options.value.page_range?.trim()));
 
 const pageSelectionLabel = computed(() => {
@@ -32,9 +39,12 @@ const pageSelectionLabel = computed(() => {
     : `已选 ${parsed.pages.length} 页`;
 });
 
-const pageSelectionTitle = computed(() =>
-  hasPageRange.value ? options.value.page_range ?? '' : '默认打印全部页',
-);
+const pageSelectionTitle = computed(() => {
+  const base = hasPageRange.value
+    ? options.value.page_range ?? ''
+    : '默认打印全部页';
+  return reverseOrder.value ? `${base}（倒序打印）` : base;
+});
 
 function changeCopies(delta: number): void {
   const next = Math.min(99, Math.max(1, options.value.copies + delta));
@@ -73,8 +83,11 @@ function setOrientation(value: 'portrait' | 'landscape'): void {
         >
           <AppIcon name="pages" :size="15" />
           <span class="page-picker-text">{{ pageSelectionLabel }}</span>
-          <span class="page-picker-badge" :class="{ muted: hasPageRange }">
-            {{ hasPageRange ? '修改' : '全部' }}
+          <span
+            class="page-picker-badge"
+            :class="{ muted: hasPageRange && !reverseOrder }"
+          >
+            {{ reverseOrder ? '倒序' : hasPageRange ? '修改' : '全部' }}
           </span>
         </button>
       </div>
@@ -111,6 +124,7 @@ function setOrientation(value: 'portrait' | 'landscape'): void {
 
   <PagePickerModal
     v-model="pageRange"
+    v-model:reverse="reverseOrder"
     :open="pagePickerOpen"
     :file="file"
     @close="pagePickerOpen = false"

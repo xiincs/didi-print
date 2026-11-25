@@ -77,6 +77,35 @@ def test_page_range_selects_pages(settings, tmp_path) -> None:
     assert prepared.page_count == 2
 
 
+def test_reverse_order(settings, tmp_path) -> None:
+    source = _pdf(tmp_path / "a.pdf", "PAGE", pages=3)
+    prepared = _pipeline(settings).prepare(
+        [_record(source, FileKind.PDF, "a.pdf")],
+        PrintOptions(reverse_order=True),
+    )
+    assert prepared.page_count == 3
+    with pymupdf.open(prepared.pdf_path) as document:
+        texts = [document[index].get_text() for index in range(3)]
+    assert "PAGE 3" in texts[0]
+    assert "PAGE 2" in texts[1]
+    assert "PAGE 1" in texts[2]
+
+
+def test_reverse_order_with_page_range(settings, tmp_path) -> None:
+    source = _pdf(tmp_path / "a.pdf", "PAGE", pages=5)
+    prepared = _pipeline(settings).prepare(
+        [_record(source, FileKind.PDF, "a.pdf")],
+        PrintOptions(page_range="1-3,5", reverse_order=True),
+    )
+    assert prepared.page_count == 4
+    with pymupdf.open(prepared.pdf_path) as document:
+        texts = [document[index].get_text() for index in range(4)]
+    assert "PAGE 5" in texts[0]
+    assert "PAGE 3" in texts[1]
+    assert "PAGE 2" in texts[2]
+    assert "PAGE 1" in texts[3]
+
+
 def test_parse_page_range() -> None:
     assert parse_page_range("1-3,5", 5) == [0, 1, 2, 4]
     assert parse_page_range("2，2、3", 3) == [1, 2]

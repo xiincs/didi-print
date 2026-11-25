@@ -23,6 +23,8 @@ const options = ref<PrintOptions>({
   copies: 1,
   fit: 'fit',
   orientation: 'portrait',
+  page_range: null,
+  reverse_order: false,
 });
 
 onMounted(() => {
