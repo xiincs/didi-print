@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type { FileItem, ImageReport } from '../types';
 import { api } from '../api/client';
 import LoadingSpinner from './LoadingSpinner.vue';
@@ -21,9 +21,17 @@ const corners = ref<Point[]>([
   [0.03, 0.97],
 ]);
 const editorRef = ref<HTMLElement | null>(null);
+const canvasRef = ref<HTMLCanvasElement | null>(null);
+const imageReady = ref(false);
+const imageError = ref('');
 const dragging = ref<number | null>(null);
 const saving = ref(false);
 const error = ref('');
+
+const rotation = computed(() => {
+  const value = Number(props.report?.rotation ?? 0);
+  return value === 90 || value === 180 || value === 270 ? value : 0;
+});
 
 let moveHandler: ((event: PointerEvent) => void) | null = null;
 let upHandler: (() => void) | null = null;
@@ -51,6 +59,36 @@ function fullCorners(): Point[] {
   ];
 }
 
+/** 原图坐标 → 当前旋转方向下的显示坐标。 */
+function rotatePoint(point: Point, turn: number): Point {
+  const [x, y] = point;
+  if (turn === 90) {
+    return [1 - y, x];
+  }
+  if (turn === 180) {
+    return [1 - x, 1 - y];
+  }
+  if (turn === 270) {
+    return [y, 1 - x];
+  }
+  return [x, y];
+}
+
+/** 显示坐标 → 原图坐标（保存给后端时使用）。 */
+function unrotatePoint(point: Point, turn: number): Point {
+  const [x, y] = point;
+  if (turn === 90) {
+    return [y, 1 - x];
+  }
+  if (turn === 180) {
+    return [1 - x, 1 - y];
+  }
+  if (turn === 270) {
+    return [1 - y, x];
+  }
+  return [x, y];
+}
+
 function sourceCorners(): Point[] {
   const source =
     props.report?.corners?.length === 4
@@ -61,9 +99,10 @@ function sourceCorners(): Point[] {
   if (!source) {
     return fullCorners();
   }
-  return source.map(
-    (point): Point => [clamp(Number(point[0])), clamp(Number(point[1]))],
-  );
+  return source.map((point): Point => {
+    const original: Point = [clamp(Number(point[0])), clamp(Number(point[1]))];
+    return rotatePoint(original, rotation.value);
+  });
 }
 
 function reset(): void {
@@ -72,29 +111,82 @@ function reset(): void {
 }
 
 watch(
-  () => [props.open, props.file?.id, props.report?.corners] as const,
+  () =>
+    [
+      props.open,
+      props.file?.id,
+      props.report?.corners,
+      rotation.value,
+    ] as const,
   ([open]) => {
     if (open) {
       reset();
+      void nextTick(() => loadImage());
     } else {
       cleanupDrag();
     }
   },
-  { immediate: true },
-);
-
-watch(
-  () => props.open,
-  (open) => {
-    if (!open) {
-      cleanupDrag();
-    }
-  },
+  { immediate: true, flush: 'post' },
 );
 
 onBeforeUnmount(() => {
   cleanupDrag();
 });
+
+function loadImage(): void {
+  imageReady.value = false;
+  imageError.value = '';
+  const source = imageUrl.value;
+  if (!source) {
+    return;
+  }
+  const image = new Image();
+  image.onload = () => {
+    drawImage(image);
+    imageReady.value = true;
+  };
+  image.onerror = () => {
+    imageError.value = '原图加载失败，请稍后重试。';
+  };
+  image.src = source;
+}
+
+function drawImage(image: HTMLImageElement): void {
+  const canvas = canvasRef.value;
+  if (!canvas) {
+    return;
+  }
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) {
+    return;
+  }
+  const turn = rotation.value;
+  const rotatedWidth = turn === 90 || turn === 270 ? height : width;
+  const rotatedHeight = turn === 90 || turn === 270 ? width : height;
+  const scale = Math.min(1, 1600 / Math.max(rotatedWidth, rotatedHeight));
+  canvas.width = Math.max(1, Math.round(rotatedWidth * scale));
+  canvas.height = Math.max(1, Math.round(rotatedHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return;
+  }
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.save();
+  context.scale(scale, scale);
+  if (turn === 90) {
+    context.translate(height, 0);
+    context.rotate(Math.PI / 2);
+  } else if (turn === 180) {
+    context.translate(width, height);
+    context.rotate(Math.PI);
+  } else if (turn === 270) {
+    context.translate(0, width);
+    context.rotate(-Math.PI / 2);
+  }
+  context.drawImage(image, 0, 0, width, height);
+  context.restore();
+}
 
 function cleanupDrag(): void {
   dragging.value = null;
@@ -169,9 +261,13 @@ async function save(): Promise<void> {
   saving.value = true;
   error.value = '';
   try {
+    // 编辑器显示的是“当前打印方向”下的图，后端仍按原图坐标保存四角。
+    const originalCorners = corners.value.map(
+      (point): Point => unrotatePoint(point, rotation.value),
+    );
     await api.patchImageAdjustment(props.file.id, {
       crop: 'auto',
-      corners: corners.value,
+      corners: originalCorners,
     });
     emit('saved');
     emit('close');
@@ -218,6 +314,9 @@ function close(): void {
               <h2>拖动四个角贴住纸张边缘</h2>
               <p class="sub">
                 可以是不规则四边形，不要求矩形；按左上 → 右上 → 右下 → 左下拖动。
+                <template v-if="rotation">
+                  当前已按打印方向旋转 {{ rotation }}° 显示，直接在正向页面上框选即可。
+                </template>
               </p>
             </div>
             <button type="button" class="icon-button" aria-label="关闭" @click="close">
@@ -228,21 +327,26 @@ function close(): void {
           <p v-if="error" class="error-line">{{ error }}</p>
 
           <div class="editor-wrap">
-            <div ref="editorRef" class="editor">
-              <img :src="imageUrl" alt="原图" draggable="false" @dragstart.prevent />
-              <svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">
-                <polygon :points="polygonPoints" />
-              </svg>
-              <button
-                v-for="(point, index) in corners"
-                :key="index"
-                type="button"
-                class="handle"
-                :class="{ active: dragging === index }"
-                :style="cornerStyle(point)"
-                :aria-label="`第 ${index + 1} 个角`"
-                @pointerdown="startDrag(index, $event)"
-              ></button>
+            <div ref="editorRef" class="editor" :class="{ loading: !imageReady }">
+              <canvas ref="canvasRef" class="page-canvas" v-show="imageReady"></canvas>
+              <div v-if="!imageReady" class="canvas-state">
+                {{ imageError || '正在加载原图…' }}
+              </div>
+              <template v-if="imageReady">
+                <svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <polygon :points="polygonPoints" />
+                </svg>
+                <button
+                  v-for="(point, index) in corners"
+                  :key="index"
+                  type="button"
+                  class="handle"
+                  :class="{ active: dragging === index }"
+                  :style="cornerStyle(point)"
+                  :aria-label="`第 ${index + 1} 个角`"
+                  @pointerdown="startDrag(index, $event)"
+                ></button>
+              </template>
             </div>
           </div>
 
@@ -365,13 +469,30 @@ function close(): void {
   touch-action: none;
 }
 
-.editor img {
+.editor.loading {
+  width: 320px;
+  height: 220px;
+}
+
+.page-canvas {
   display: block;
   max-width: 100%;
   max-height: 66vh;
   width: auto;
   height: auto;
   border-radius: 4px;
+}
+
+.canvas-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #eef5ff;
+  color: #7089a3;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .lines {

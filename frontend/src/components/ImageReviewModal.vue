@@ -569,7 +569,8 @@ function markFailed(fileId: string): void {
 
 .thumb {
   position: relative;
-  height: 240px;
+  aspect-ratio: 210 / 297;
+  height: auto;
   background: #eef5ff;
   display: grid;
   place-items: center;
@@ -577,8 +578,11 @@ function markFailed(fileId: string): void {
 }
 
 .thumb img {
-  width: 100%;
-  height: 100%;
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   background: #f8fbff;
 }
@@ -756,7 +760,8 @@ function markFailed(fileId: string): void {
   }
 
   .thumb {
-    height: 200px;
+    aspect-ratio: 210 / 297;
+    height: auto;
   }
 }
 </style>
