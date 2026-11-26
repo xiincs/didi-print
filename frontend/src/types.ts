@@ -167,16 +167,18 @@ export interface PrinterInfo {
   capabilities: PrinterCapabilities;
 }
 
+export interface WechatDetection {
+  available: boolean;
+  roots: string[];
+  account_count: number;
+  notes: string[];
+}
+
 export interface SystemStatus {
   service: { version: string; started_at: string };
   printer: PrinterStatus;
   printer_capabilities: PrinterCapabilities;
-  wechat: {
-    available: boolean;
-    roots: string[];
-    account_count: number;
-    notes: string[];
-  };
+  wechat: WechatDetection;
   agent: {
     llm_ready: boolean;
     api_key_present: boolean;

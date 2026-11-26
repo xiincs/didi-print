@@ -10,9 +10,11 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.runtime import AppRuntime
+from app.watcher.wechat_detect import WechatDetection
 from app.web.deps import RuntimeDep
 from app.web.schemas import (
     AcceptedSessionsIn,
+    WechatDetectionOut,
     WechatSessionOut,
     WechatSessionsOut,
 )
@@ -68,6 +70,25 @@ def _snapshot(runtime: AppRuntime) -> WechatSessionsOut:
         sessions=sessions,
         hidden_count=hidden_count,
     )
+
+
+def _detection_out(detection: WechatDetection) -> WechatDetectionOut:
+    return WechatDetectionOut(
+        available=detection.available,
+        roots=[str(root) for root in detection.roots],
+        account_count=len(detection.accounts),
+        notes=list(detection.notes),
+    )
+
+
+@router.get("/detection", response_model=WechatDetectionOut)
+def get_detection(runtime: RuntimeDep) -> WechatDetectionOut:
+    return _detection_out(runtime.current_wechat_detection())
+
+
+@router.post("/rescan", response_model=WechatDetectionOut)
+def rescan_detection(runtime: RuntimeDep) -> WechatDetectionOut:
+    return _detection_out(runtime.rescan_wechat())
 
 
 @router.get("/sessions", response_model=WechatSessionsOut)

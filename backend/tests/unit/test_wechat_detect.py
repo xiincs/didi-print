@@ -42,6 +42,35 @@ def test_detects_custom_xwechat_save_location(tmp_path, monkeypatch):
     assert result.available
 
 
+def test_xwechat_config_supports_key_value_and_utf16(tmp_path, monkeypatch):
+    save_root = tmp_path / "drive" / "wechat"
+    data_root = save_root / "xwechat_files"
+    (data_root / "wxid_test" / "msg" / "file").mkdir(parents=True)
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "save.ini").write_text(
+        f"save_path={save_root}", encoding="utf-16"
+    )
+
+    monkeypatch.setattr(wechat_detect, "_xwechat_config_dir", lambda: config_dir)
+
+    assert data_root in wechat_detect._roots_from_xwechat_config()
+
+
+def test_roots_under_finds_nested_onedrive_layout(tmp_path):
+    onedrive = tmp_path / "OneDrive"
+    data_root = onedrive / "文档" / "xwechat_files"
+    data_root.mkdir(parents=True)
+
+    assert wechat_detect._roots_under(onedrive) == [data_root]
+
+
+def test_known_documents_does_not_crash():
+    resolved = wechat_detect._known_documents()
+    assert resolved is None or resolved.is_dir()
+
+
 def test_content_dirs_prefer_file_subdirectory(tmp_path):
     account = tmp_path / "xwechat_files" / "wxid_test"
     file_dir = account / "msg" / "file"

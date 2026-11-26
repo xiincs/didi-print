@@ -49,6 +49,9 @@ class WechatSection(_Section):
     watch_dirs: list[Path] = Field(default_factory=list)
     inbox_dir: PathValue = None
     decode_dat_images: bool = True
+    # 运行中定期重新探测微信目录（新电脑常见“应用先启动、微信后登录”）。
+    # 0 = 只在启动时探测一次。
+    rescan_seconds: int = Field(default=30, ge=0, le=3600)
     # 实况照片（wxgf）内部是 HEVC，需要 ffmpeg 取静态画面；空 = 自动查找。
     ffmpeg_path: str = ""
     stable_seconds: float = Field(default=3.0, ge=0, le=120)

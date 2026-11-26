@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import { api } from '../api/client';
 import { useAppStore } from '../stores/app';
+import type { WechatDetection } from '../types';
 import { formatTime, printerStateText } from '../utils/format';
 
 const store = useAppStore();
@@ -90,6 +91,39 @@ async function saveCustomPrompt(): Promise<void> {
 
 const status = computed(() => store.system);
 const capabilities = computed(() => store.system?.printer_capabilities ?? store.printer?.capabilities);
+
+const wechatInfo = ref<WechatDetection | null>(null);
+const wechatRescanning = ref(false);
+const wechatRescanError = ref('');
+const wechatDetection = computed<WechatDetection | null>(
+  () => wechatInfo.value ?? status.value?.wechat ?? null,
+);
+const wechatNotes = computed(() => {
+  const notes = wechatDetection.value?.notes ?? [];
+  if (!wechatDetection.value?.available) {
+    return notes;
+  }
+  return notes.filter(
+    (note) => !note.startsWith('自动探测到') && !note.startsWith('未找到目录'),
+  );
+});
+
+async function rescanWechat(): Promise<void> {
+  if (wechatRescanning.value) {
+    return;
+  }
+  wechatRescanning.value = true;
+  wechatRescanError.value = '';
+  try {
+    wechatInfo.value = await api.rescanWechat();
+    await store.refreshStatus();
+    await store.loadFiles();
+  } catch (error) {
+    wechatRescanError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    wechatRescanning.value = false;
+  }
+}
 const capabilityText = computed(() => {
   const caps = capabilities.value;
   if (!caps || caps.source === 'unknown') {
@@ -175,15 +209,23 @@ const capabilityText = computed(() => {
         <div class="card-title">
           <AppIcon name="file" :size="20" />
           <h2>微信文件</h2>
+          <button
+            type="button"
+            class="mini-button wechat-rescan"
+            :disabled="wechatRescanning"
+            @click="rescanWechat"
+          >
+            {{ wechatRescanning ? '检测中…' : '重新检测' }}
+          </button>
         </div>
         <dl>
           <div>
             <dt>监听目录</dt>
-            <dd>{{ status?.wechat.available ? '已检测到' : '未检测到' }}</dd>
+            <dd>{{ wechatDetection?.available ? '已检测到' : '未检测到' }}</dd>
           </div>
           <div>
             <dt>账号目录</dt>
-            <dd>{{ status?.wechat.account_count ?? 0 }} 个</dd>
+            <dd>{{ wechatDetection?.account_count ?? 0 }} 个</dd>
           </div>
           <div>
             <dt>后台监听</dt>
@@ -194,6 +236,14 @@ const capabilityText = computed(() => {
             <dd>{{ status?.pending_files ?? store.pendingFiles.length }} 个</dd>
           </div>
         </dl>
+        <p v-if="wechatDetection?.roots.length" class="wechat-hint">
+          正在监听：{{ wechatDetection.roots.join('；') }}
+        </p>
+        <p v-else class="wechat-hint warn">
+          没有找到微信目录。请确认微信已在这台电脑登录；应用会自动重新检测，也可以点“重新检测”。
+        </p>
+        <p v-if="wechatRescanError" class="wechat-hint warn">{{ wechatRescanError }}</p>
+        <p v-for="note in wechatNotes" :key="note" class="wechat-hint muted">{{ note }}</p>
       </article>
 
       <article class="card">
@@ -460,6 +510,32 @@ dd {
 .mini-button:hover {
   border-color: #b9d6fb;
   color: #2f7cf6;
+}
+
+.card-title .wechat-rescan {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.card-title .wechat-rescan:disabled {
+  color: #a9bccd;
+  cursor: default;
+}
+
+.wechat-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #7089a3;
+  word-break: break-all;
+}
+
+.wechat-hint.warn {
+  color: #b36b1c;
+}
+
+.wechat-hint.muted {
+  color: #8ba0b5;
 }
 
 .sources-count {

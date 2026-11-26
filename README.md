@@ -162,7 +162,7 @@ npm run dist
 
 产物：
 
-- `release\滴滴打印-0.1.3-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
+- `release\滴滴打印-0.1.4-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
 - `release\win-unpacked\滴滴打印.exe`：免安装版；双击后 Electron 自动启动内置后端并打开界面
 - `release\win-unpacked\resources\backend\didi-print-backend.exe`：PyInstaller onedir 后端
 
@@ -185,6 +185,14 @@ npm run dist
 - **内置 DeepSeek 密钥**：打包前运行 `npm run build:secrets`（读取 `DEEPSEEK_API_KEY`，写入被 git 忽略的 `vendor/app-secrets.json`），Electron 启动后端时通过环境变量注入。安装包内含明文密钥，仅限自己的家用电脑，不要外传。
 - **内置 LibreOffice portable**：放在 `vendor/LibreOffice`，家里没有 Office 也能把 Word/PPT/Excel 转成 PDF。
 - **开机自启**：安装版首次启动会写入当前用户的登录自启项；设置 `DIDI_PRINT_NO_AUTOSTART=1` 可跳过。
+
+### 微信文件没有出现在新电脑上？
+
+微信只把本机登录后收到/打开过的文件写到本地目录，旧聊天记录不会自动搬到新电脑。登录后仍不同步时，按顺序检查：
+
+- 应用每 30 秒会自动重新探测微信目录，所以“应用先开机、微信后登录”也能自动接管；设置页「微信文件」会显示实际监听目录，可点「重新检测」立即触发。
+- Windows 的「文档」若被 OneDrive 重定向（`OneDrive\文档`）或改到其他盘，程序会通过系统「已知文件夹」接口定位真实位置，不再只认 `%USERPROFILE%\Documents`。
+- 微信「设置 → 文件管理」改过保存位置时，程序会读取微信 4.x 的保存位置配置，并浅扫描固定磁盘兜底。
 
 ### 4. 仅浏览器调试
 

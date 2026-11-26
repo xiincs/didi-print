@@ -10,7 +10,8 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
+from typing import Any
 
 from watchdog.events import (
     FileCreatedEvent,
@@ -95,8 +96,16 @@ class WatchService:
         self.on_ingested = on_ingested
         self.detection: WechatDetection | None = None
         self._observer: Observer | None = None  # type: ignore[valid-type]
+        self._handler = _Handler(self)
         self._file_targets: list[Path] = []
         self._image_targets: list[Path] = []
+        self._watches: dict[str, Any] = {}
+        self._fixed_watch_keys: set[str] = set()
+        self._watch_lock = Lock()
+        self._rescan_lock = Lock()
+        self._stop_event = Event()
+        self._rescan_thread: Thread | None = None
+        self._notes_signature: tuple[str, ...] = ()
         self.image_decoder = WechatImageDecoder(
             settings.cache_path / "wechat_image_keys.json",
             ffmpeg_path=settings.wechat.ffmpeg_path,
@@ -113,41 +122,150 @@ class WatchService:
         if self._observer is not None:
             return self.detection or WechatDetection()
 
+        self._stop_event.clear()
         detection = detect(self.settings)
         self.detection = detection
+        self._log_detection(detection)
         self._file_targets, self._image_targets = self._content_dirs(detection)
 
         observer = Observer()
-        handler = _Handler(self)
+        self._observer = observer
         watched = 0
         for target in self._file_targets:
-            observer.schedule(handler, str(target), recursive=True)
-            watched += 1
-            logger.info("监听微信目录: %s", target)
+            if self._schedule(str(target), recursive=True):
+                watched += 1
+                logger.info("监听微信目录: %s", target)
         for target in self._image_targets:
-            observer.schedule(handler, str(target), recursive=True)
-            watched += 1
-            logger.info("监听微信图片目录: %s", target)
+            if self._schedule(str(target), recursive=True):
+                watched += 1
+                logger.info("监听微信图片目录: %s", target)
 
         inbox = self.settings.inbox_path
         inbox.mkdir(parents=True, exist_ok=True)
-        observer.schedule(handler, str(inbox), recursive=False)
+        if self._schedule(str(inbox), recursive=False):
+            self._fixed_watch_keys.add(os.path.normcase(str(inbox)))
         logger.info("监听打印收件箱: %s", inbox)
 
         if watched == 0:
             logger.warning("没有可监听的微信目录；仅使用收件箱兜底")
         observer.start()
-        self._observer = observer
         self._backfill()
         self._backfill_images()
+        self._start_rescan_loop()
         return detection
 
     def stop(self) -> None:
+        self._stop_event.set()
+        if self._rescan_thread is not None:
+            self._rescan_thread.join(timeout=2)
+            self._rescan_thread = None
         if self._observer is not None:
             self._observer.stop()
             self._observer.join(timeout=5)
             self._observer = None
+        with self._watch_lock:
+            self._watches.clear()
+            self._fixed_watch_keys.clear()
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def rescan(self) -> WechatDetection:
+        """重新探测微信目录；运行中新增/失效的目录即时生效。
+
+        新电脑常见顺序是“应用先开机自启、微信后登录”，或微信把文件保存
+        位置改到 OneDrive/其他盘；只在启动时探测一次会一直看不到文件。
+        """
+        with self._rescan_lock:
+            detection = detect(self.settings)
+            self.detection = detection
+            self._log_detection(detection)
+            self._file_targets, self._image_targets = self._content_dirs(detection)
+            if self._observer is None:
+                return detection
+
+            added_files, added_images = self._sync_watches()
+            if added_files:
+                self._backfill(added_files)
+            if added_images:
+                self._backfill_images(added_images)
+            return detection
+
+    def _schedule(self, path: str, *, recursive: bool) -> bool:
+        key = os.path.normcase(path)
+        with self._watch_lock:
+            if key in self._watches or self._observer is None:
+                return False
+            try:
+                watch = self._observer.schedule(
+                    self._handler, path, recursive=recursive
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("无法监听 %s: %s", path, exc)
+                return False
+            self._watches[key] = watch
+            return True
+
+    def _sync_watches(self) -> tuple[list[Path], list[Path]]:
+        """把监听目标同步到当前探测结果，返回新增的文件/图片目录。"""
+        added_files = [
+            target
+            for target in self._file_targets
+            if self._schedule(str(target), recursive=True)
+        ]
+        for target in added_files:
+            logger.info("发现新的微信目录，开始监听: %s", target)
+        added_images = [
+            target
+            for target in self._image_targets
+            if self._schedule(str(target), recursive=True)
+        ]
+        for target in added_images:
+            logger.info("发现新的微信图片目录，开始监听: %s", target)
+
+        current = {
+            os.path.normcase(str(path))
+            for path in (*self._file_targets, *self._image_targets)
+        }
+        with self._watch_lock:
+            stale = [
+                (key, watch)
+                for key, watch in self._watches.items()
+                if key not in current and key not in self._fixed_watch_keys
+            ]
+            for key, watch in stale:
+                self._watches.pop(key, None)
+                try:
+                    self._observer.unschedule(watch)  # type: ignore[union-attr]
+                except (KeyError, OSError):
+                    continue
+                logger.info("停止监听已失效的微信目录: %s", key)
+        return added_files, added_images
+
+    def _start_rescan_loop(self) -> None:
+        interval = self.settings.wechat.rescan_seconds
+        if interval <= 0:
+            return
+        self._rescan_thread = Thread(
+            target=self._rescan_loop,
+            name="didi-wechat-rescan",
+            daemon=True,
+        )
+        self._rescan_thread.start()
+
+    def _rescan_loop(self) -> None:
+        interval = self.settings.wechat.rescan_seconds
+        while not self._stop_event.wait(interval):
+            try:
+                self.rescan()
+            except Exception:
+                logger.exception("重新探测微信目录失败")
+
+    def _log_detection(self, detection: WechatDetection) -> None:
+        signature = tuple(detection.notes)
+        if signature == self._notes_signature:
+            return
+        self._notes_signature = signature
+        for note in detection.notes:
+            logger.info("微信探测: %s", note)
 
     def submit(self, path: Path, *, assume_stable: bool = False) -> None:
         if not self._should_process(path, assume_stable=assume_stable):
@@ -330,7 +448,7 @@ class WatchService:
                 logger.warning("未在 %s 找到微信文件子目录，跳过自动监听", root)
         return _dedupe_paths(file_targets), _dedupe_paths(image_targets)
 
-    def _backfill(self) -> None:
+    def _backfill(self, targets: list[Path] | None = None) -> None:
         """启动时把微信目录里最近收到的文件补进列表。
 
         只读取文件时间与大小；数量由 ``wechat.scan_limit`` 和
@@ -346,7 +464,7 @@ class WatchService:
 
         candidates: list[tuple[float, Path]] = []
         seen: set[str] = set()
-        for target in self._file_targets:
+        for target in (self._file_targets if targets is None else targets):
             for dirpath, _dirnames, filenames in os.walk(target):
                 for filename in filenames:
                     if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
@@ -381,7 +499,7 @@ class WatchService:
         else:
             logger.info("启动回填：%s没有发现可入库的微信文件", window)
 
-    def _backfill_images(self) -> None:
+    def _backfill_images(self, targets: list[Path] | None = None) -> None:
         """回填最近的微信图片；优先使用原图，跳过表情/实况等 wxgf 容器。"""
         if not self.settings.wechat.scan_existing:
             return
@@ -395,7 +513,7 @@ class WatchService:
 
         candidates: list[tuple[float, Path]] = []
         seen: set[str] = set()
-        for target in self._image_targets:
+        for target in (self._image_targets if targets is None else targets):
             for dirpath, _dirnames, filenames in os.walk(target):
                 if Path(dirpath).name.lower() != "img":
                     continue

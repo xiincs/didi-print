@@ -16,6 +16,7 @@ import type {
   PrintOptions,
   PrinterInfo,
   SystemStatus,
+  WechatDetection,
   WechatSessions,
 } from '../types';
 
@@ -112,6 +113,14 @@ export const api = {
 
   async wechatSessions(): Promise<WechatSessions> {
     return request<WechatSessions>('/api/wechat/sessions');
+  },
+
+  async wechatDetection(): Promise<WechatDetection> {
+    return request<WechatDetection>('/api/wechat/detection');
+  },
+
+  async rescanWechat(): Promise<WechatDetection> {
+    return request<WechatDetection>('/api/wechat/rescan', { method: 'POST' });
   },
 
   async setAcceptedSessions(keys: string[]): Promise<WechatSessions> {

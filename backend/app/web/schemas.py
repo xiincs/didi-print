@@ -163,6 +163,13 @@ class WechatSessionsOut(BaseModel):
     hidden_count: int = 0
 
 
+class WechatDetectionOut(BaseModel):
+    available: bool
+    roots: list[str] = Field(default_factory=list)
+    account_count: int = 0
+    notes: list[str] = Field(default_factory=list)
+
+
 class AcceptedSessionsIn(BaseModel):
     keys: list[str] = Field(default_factory=list, max_length=50)
 

@@ -14,6 +14,7 @@ app:
 wechat:
   enabled: true               # 启动后自动监听微信接收目录
   auto_detect: true           # 自动探测微信 3.x/4.x 及自定义保存位置
+  rescan_seconds: 30          # 运行中重新探测目录的间隔；0 = 只在启动时探测
   # 支持 %USERPROFILE% 展开；微信 3.x / 4.x 常见路径都在这里。
   watch_dirs:
     - "%USERPROFILE%/Documents/WeChat Files"

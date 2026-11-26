@@ -224,8 +224,16 @@ class AppRuntime:
             },
         }
 
+    def current_wechat_detection(self) -> WechatDetection:
+        return self.watcher.detection or self.wechat_detection or detect(self.settings)
+
+    def rescan_wechat(self) -> WechatDetection:
+        detection = self.watcher.rescan()
+        self.wechat_detection = detection
+        return detection
+
     def system_status(self) -> dict:
-        detection = self.wechat_detection or detect(self.settings)
+        detection = self.current_wechat_detection()
         return {
             "service": {"version": __version__, "started_at": self.started_at.isoformat()},
             "printer": self.print_service.status().model_dump(mode="json"),
