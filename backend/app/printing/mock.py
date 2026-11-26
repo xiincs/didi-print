@@ -38,6 +38,7 @@ _STATE_HINTS: dict[str, tuple[PrinterState, str]] = {
 
 class MockPrinter(PrinterBackend):
     name = "mock"
+    printer_name = "模拟打印机"
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings

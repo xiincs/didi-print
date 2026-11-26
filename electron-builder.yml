@@ -14,6 +14,8 @@ files:
 extraResources:
   - from: build/icon.ico
     to: icon.ico
+  - from: backend/config.packaged.yaml
+    to: config.default.yaml
   - from: backend/dist/didi-print-backend
     to: backend
   - from: vendor

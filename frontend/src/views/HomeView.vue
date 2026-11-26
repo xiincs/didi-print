@@ -1192,7 +1192,7 @@ async function printCollection(ids: string[]): Promise<void> {
 @media (max-height: 780px),
 (min-aspect-ratio: 19/10) {
   .hero {
-    min-height: 140px;
+    min-height: 100px;
     padding: 10px 22px;
   }
 
@@ -1202,7 +1202,7 @@ async function printCollection(ids: string[]): Promise<void> {
 
   .hero-art {
     align-self: center;
-    height: 100px;
+    height: 95px;
   }
 
   .sub {

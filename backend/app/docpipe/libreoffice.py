@@ -26,9 +26,14 @@ class LibreOfficeConverter:
             candidate = self.settings.resolve_path(configured)
             if candidate.is_file():
                 return candidate
+        for vendor in self.settings.vendor_dirs:
+            for candidate in (
+                vendor / "LibreOffice" / "program" / "soffice.exe",
+                vendor / "LibreOfficePortable" / "App" / "libreoffice" / "program" / "soffice.exe",
+            ):
+                if candidate.is_file():
+                    return candidate
         for candidate in (
-            self.settings.config_dir / "vendor" / "LibreOffice" / "program" / "soffice.exe",
-            self.settings.config_dir / "vendor" / "LibreOfficePortable" / "App" / "libreoffice" / "program" / "soffice.exe",
             Path("C:/Program Files/LibreOffice/program/soffice.exe"),
             Path("C:/Program Files (x86)/LibreOffice/program/soffice.exe"),
         ):

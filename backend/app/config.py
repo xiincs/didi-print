@@ -190,6 +190,19 @@ class Settings(BaseModel):
     def config_dir(self) -> Path:
         return self.source_path.parent if self.source_path else BACKEND_ROOT
 
+    @property
+    def vendor_dirs(self) -> list[Path]:
+        """查找随应用分发的第三方程序（SumatraPDF / LibreOffice）。
+
+        打包版由 Electron 通过 DIDI_PRINT_RESOURCES 指向 `resources/vendor`；
+        开发机的仓库根目录、用户配置目录旁也可能放有 vendor。
+        """
+        dirs = [self.config_dir / "vendor"]
+        resources = os.getenv("DIDI_PRINT_RESOURCES", "").strip()
+        if resources:
+            dirs.append(Path(resources) / "vendor")
+        return dirs
+
     def resolve_path(self, value: Path) -> Path:
         """把配置中的相对路径解析到配置文件所在目录。"""
         return value if value.is_absolute() else (self.config_dir / value).resolve()

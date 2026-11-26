@@ -97,11 +97,13 @@ class PrintService:
                 return existing
 
         job_id = uuid.uuid4().hex
+        # 自动探测打印机要启动 PowerShell，放到线程里避免卡住事件循环。
+        printer_name = await asyncio.to_thread(lambda: self.backend.printer_name)
         record = PrintJobRecord(
             id=job_id,
             file_ids=file_ids,
             backend=self.backend.name,
-            printer_name=self.settings.print.printer_name,
+            printer_name=printer_name,
             options=options.model_dump(mode="json"),
             status=PrintJobStatus.CREATED,
             idempotency_key=idempotency_key,

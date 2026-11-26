@@ -28,7 +28,11 @@ from app.printing.base import (
     PrintJobState,
     PrintOptions,
 )
-from app.printing.capabilities import query_capabilities, query_status
+from app.printing.capabilities import (
+    query_capabilities,
+    query_status,
+    resolve_printer_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +51,13 @@ def _find_sumatra(settings: Settings) -> Path | None:
         candidate = settings.resolve_path(configured)
         if candidate.is_file():
             return candidate
-    for candidate in (
-        settings.config_dir / "vendor" / "SumatraPDF" / "SumatraPDF.exe",
-        settings.config_dir / "vendor" / "SumatraPDF.exe",
-    ):
-        if candidate.is_file():
-            return candidate
+    for vendor in settings.vendor_dirs:
+        for candidate in (
+            vendor / "SumatraPDF" / "SumatraPDF.exe",
+            vendor / "SumatraPDF.exe",
+        ):
+            if candidate.is_file():
+                return candidate
     found = shutil.which("SumatraPDF.exe")
     return Path(found) if found else None
 
@@ -81,11 +86,17 @@ class WindowsPrinter(PrinterBackend):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.printer_name = settings.print.printer_name
+        self._configured_printer_name = settings.print.printer_name
         self._capabilities_cache: tuple[float, PrinterCapabilities] | None = None
         self._status_cache: tuple[float, PrinterStatus] | None = None
         # 串行化 PowerShell 查询：/api/printers 与 /api/system/status 会并发刷新。
         self._query_lock = threading.RLock()
+
+    @property
+    def printer_name(self) -> str:
+        """显式配置优先；留空时自动选一台真实打印机。"""
+        configured = self._configured_printer_name.strip()
+        return configured or resolve_printer_name()
 
     def _fresh_status(self) -> PrinterStatus:
         with self._query_lock:
@@ -106,6 +117,13 @@ class WindowsPrinter(PrinterBackend):
             return capabilities
 
     def status(self) -> PrinterStatus:
+        printer_name = self.printer_name
+        if not printer_name:
+            return PrinterStatus(
+                backend=self.name,
+                state=PrinterState.UNKNOWN,
+                message="没有找到可用打印机，请检查电源、USB 连接和驱动。",
+            )
         with self._query_lock:
             now = time.monotonic()
             if (
@@ -113,13 +131,21 @@ class WindowsPrinter(PrinterBackend):
                 and now - self._status_cache[0] < self._STATUS_TTL_SECONDS
             ):
                 return self._status_cache[1]
-            status = query_status(self.printer_name)
+            status = query_status(printer_name)
             self._status_cache = (now, status)
             return status
 
     def submit(self, pdf_path: Path, options: PrintOptions, job_id: str) -> PrintJobState:
         if not pdf_path.is_file():
             raise PrinterError("打印文件不存在，无法提交。")
+
+        # 必须显式指定真实打印机：系统默认可能是 Microsoft Print to PDF，
+        # 留空会让家人以为打印了，实际只生成了一个文件。
+        printer_name = self.printer_name
+        if not printer_name:
+            raise PrinterUnavailable(
+                "没有找到可用打印机。请确认打印机已开机、USB 已连接并安装好驱动，然后重试。"
+            )
 
         # 真机预检：脱机/缺纸/卡纸时直接给出中文指引，避免任务悄悄堆在队列里。
         # 读不到状态（UNKNOWN）时不拦截，仍按原流程提交。
@@ -135,9 +161,12 @@ class WindowsPrinter(PrinterBackend):
                 "找不到 SumatraPDF。请把 SumatraPDF.exe 放到 vendor/SumatraPDF/ 或修改配置。"
             )
 
-        args: list[str] = [str(sumatra), "-silent"]
-        if self.printer_name:
-            args.extend(["-print-to", self.printer_name])
+        args: list[str] = [
+            str(sumatra),
+            "-silent",
+            "-print-to",
+            printer_name,
+        ]
         args.extend(["-print-settings", _print_settings(options), str(pdf_path)])
 
         try:
@@ -159,7 +188,7 @@ class WindowsPrinter(PrinterBackend):
                 f"（代码 {completed.returncode}）"
             )
 
-        logger.info("已提交 Windows 打印任务 %s -> %s", job_id, self.printer_name or "默认打印机")
+        logger.info("已提交 Windows 打印任务 %s -> %s", job_id, printer_name)
         return PrintJobState(
             job_id=job_id,
             state=BackendJobState.SUBMITTED,
@@ -183,7 +212,7 @@ class WindowsPrinter(PrinterBackend):
             return PrintJobState(
                 job_id=job_id,
                 state=BackendJobState.UNKNOWN,
-                message="暂时读不到打印队列，请到打印机旁确认。",
+                message=status.message or "暂时读不到打印队列，请到打印机旁确认。",
             )
         if status.queue_jobs > 0:
             return PrintJobState(

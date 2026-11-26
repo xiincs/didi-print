@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.printing.base import (
     PrinterError,
     PrinterState,
     PrinterStatus,
+    PrinterUnavailable,
     PrintOptions,
 )
 from app.printing.windows import WindowsPrinter
@@ -141,3 +143,47 @@ def test_capabilities_query_is_cached(printer, monkeypatch) -> None:
     printer.capabilities()
 
     assert calls == 1
+
+
+def test_submit_fails_clearly_without_any_printer(settings, monkeypatch, tmp_path: Path) -> None:
+    settings.print.backend = "windows"
+    settings.print.printer_name = ""
+    monkeypatch.setattr(windows_module, "resolve_printer_name", lambda: "")
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n")
+
+    with pytest.raises(PrinterUnavailable) as excinfo:
+        WindowsPrinter(settings).submit(pdf, PrintOptions(), "job-1")
+
+    assert "没有找到可用打印机" in str(excinfo.value)
+
+
+def test_submit_uses_auto_detected_printer(settings, monkeypatch, tmp_path: Path) -> None:
+    settings.print.backend = "windows"
+    settings.print.printer_name = ""
+    monkeypatch.setattr(
+        windows_module, "resolve_printer_name", lambda: "HP LaserJet M1005"
+    )
+    monkeypatch.setattr(
+        windows_module,
+        "query_status",
+        lambda name: _status(PrinterState.ONLINE, 0),
+    )
+    sumatra = tmp_path / "SumatraPDF.exe"
+    sumatra.write_bytes(b"MZ")
+    monkeypatch.setattr(windows_module, "_find_sumatra", lambda _settings: sumatra)
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, **_kwargs):
+        captured["args"] = [str(item) for item in args]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(windows_module.subprocess, "run", fake_run)
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n")
+
+    state = WindowsPrinter(settings).submit(pdf, PrintOptions(), "job-1")
+
+    assert state.state is BackendJobState.SUBMITTED
+    assert "-print-to" in captured["args"]
+    assert captured["args"][captured["args"].index("-print-to") + 1] == "HP LaserJet M1005"

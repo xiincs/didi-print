@@ -18,6 +18,7 @@ class FakeBackend:
     """只返回固定队列状态的打印后端，用于测试任务状态推进。"""
 
     name = "fake"
+    printer_name = "假打印机"
 
     def __init__(self, state: BackendJobState, message: str = "") -> None:
         self.state = state

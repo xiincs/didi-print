@@ -1,7 +1,7 @@
 {
   "name": "didi-print",
   "productName": "滴滴打印",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "description": "家庭打印助手：微信文件自动发现、预览、确认打印与注音排版",
   "main": "electron/dist/main.js",
@@ -17,8 +17,9 @@
     "build:web": "npm --prefix frontend run build",
     "build:electron": "tsc -p electron/tsconfig.json",
     "build:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-backend.ps1",
+    "build:secrets": "node scripts/build-secrets.mjs",
     "typecheck:electron": "tsc -p electron/tsconfig.json --noEmit",
-    "dist": "npm run build && npm run build:backend && electron-builder --win"
+    "dist": "npm run build && npm run build:backend && npm run build:secrets && electron-builder --win"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

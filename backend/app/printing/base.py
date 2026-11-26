@@ -99,6 +99,7 @@ class PrinterUnavailable(PrinterError):
 
 class PrinterBackend(Protocol):
     name: str
+    printer_name: str
 
     def capabilities(self) -> PrinterCapabilities: ...
 

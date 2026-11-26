@@ -1,5 +1,6 @@
 # 滴滴打印 · 本地配置示例
-# 复制为 backend/config.yaml 后按家中电脑实际情况修改。
+# 开发版：复制为 backend/config.yaml 后修改。
+# 安装版：首次启动自动复制为 %APPDATA%\滴滴打印\config.yaml，直接改那一份即可（升级不覆盖）。
 # 注意：不要把 DeepSeek API Key 写进本文件；密钥由 DEEPSEEK_API_KEY 环境变量
 # 或 Windows DPAPI 凭据存储提供。
 

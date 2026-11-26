@@ -9,10 +9,39 @@ import json
 import logging
 import os
 import subprocess
+import time
 
 from app.printing.base import PrinterCapabilities, PrinterState, PrinterStatus
 
 logger = logging.getLogger(__name__)
+
+# 家用电脑上常见的虚拟打印机：默认打印机若是它们，任务会被“打印”成文件。
+_VIRTUAL_PRINTER_PATTERN = (
+    "Microsoft Print to PDF|Microsoft XPS Document Writer|OneNote|Fax|Send To"
+)
+
+_RESOLVE_PS_SCRIPT = rf"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$virtual = '{_VIRTUAL_PRINTER_PATTERN}'
+try {{
+    $printers = @(Get-Printer -ErrorAction Stop | Where-Object {{ $_.Name -notmatch $virtual }})
+}} catch {{
+    $printers = @()
+}}
+if (-not $printers) {{ exit 0 }}
+$default = Get-CimInstance Win32_Printer |
+    Where-Object {{ $_.Default -eq $true }} |
+    Select-Object -First 1 -ExpandProperty Name
+$target = ''
+if ($default -and $default -notmatch $virtual) {{ $target = $default }}
+if (-not $target) {{
+    $target = ($printers | Where-Object {{ $_.PrinterStatus -ne 'Offline' }} |
+        Select-Object -First 1).Name
+}}
+if (-not $target) {{ $target = $printers[0].Name }}
+[Console]::Out.Write($target)
+"""
 
 _PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -60,11 +89,71 @@ _STATE_HINTS = {
 }
 
 
+_resolve_cache: tuple[float, str] | None = None
+_RESOLVE_TTL_SECONDS = 60.0
+# 没有打印机时尽快重试，插上 USB 后界面能自己恢复。
+_RESOLVE_FAILURE_TTL_SECONDS = 5.0
+
+
+def _run_resolve() -> str:
+    """返回一台真实打印机名称；没有找到时返回空字符串。"""
+    if os.name != "nt":
+        return ""
+    try:
+        completed = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                _RESOLVE_PS_SCRIPT,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("探测打印机失败: %s", exc)
+        return ""
+    if completed.returncode != 0:
+        logger.warning("PowerShell 打印机探测失败: %s", completed.stderr.strip())
+        return ""
+    return completed.stdout.strip()
+
+
+def resolve_printer_name() -> str:
+    """自动选择一台真实打印机（排除“打印到 PDF”等虚拟队列），带缓存。"""
+    global _resolve_cache
+    now = time.monotonic()
+    if _resolve_cache is not None:
+        ttl = (
+            _RESOLVE_TTL_SECONDS
+            if _resolve_cache[1]
+            else _RESOLVE_FAILURE_TTL_SECONDS
+        )
+        if now - _resolve_cache[0] < ttl:
+            return _resolve_cache[1]
+    name = _run_resolve()
+    _resolve_cache = (now, name)
+    if not name:
+        logger.warning("没有找到可用打印机（已排除虚拟打印机）")
+    return name
+
+
 def _query(printer_name: str = "") -> dict | None:
     if os.name != "nt":
         return None
+    target = printer_name.strip() or resolve_printer_name()
+    if not target:
+        return None
     env = dict(os.environ)
-    env["DIDI_PRINTER_NAME"] = printer_name
+    env["DIDI_PRINTER_NAME"] = target
     try:
         completed = subprocess.run(
             [

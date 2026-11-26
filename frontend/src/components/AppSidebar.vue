@@ -1,27 +1,43 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
+import { useAppStore } from '../stores/app';
+import { printerStateText, printerTone } from '../utils/format';
 import brandIcon from '../assets/proto/brand.png';
 import footerArt from '../assets/proto/footer.png';
+
+const store = useAppStore();
 
 const items = [
   { to: '/', label: '首页', icon: 'home' },
   { to: '/content', label: '定制打印', icon: 'spark' },
   { to: '/records', label: '打印记录', icon: 'records' },
-  { to: '/help', label: '帮助中心', icon: 'help' },
   { to: '/settings', label: '设置', icon: 'settings' },
 ];
+
+const printerName = computed(() => store.printer?.status.printer_name || '打印机');
+const printerState = computed(() => store.printer?.status.state ?? 'unknown');
+const stateText = computed(() => printerStateText[printerState.value]);
+const tone = computed(() => printerTone(printerState.value));
+const chipTitle = computed(() => `打印机：${printerName.value}（${stateText.value}）`);
 </script>
 
 <template>
   <aside class="sidebar">
-    <RouterLink to="/" class="brand">
-      <img :src="brandIcon" class="brand-icon" alt="" />
-      <span class="brand-text">
-        <strong>滴滴打印</strong>
-        <small>家庭打印助手</small>
-      </span>
-    </RouterLink>
+    <div class="brand-wrap">
+      <RouterLink to="/" class="brand">
+        <img :src="brandIcon" class="brand-icon" alt="" />
+        <span class="brand-text">
+          <strong>滴滴打印</strong>
+          <small>家庭打印助手</small>
+        </span>
+      </RouterLink>
+      <div class="printer-chip" :class="tone" :title="chipTitle">
+        <span class="dot"></span>
+        <span class="printer-name">{{ printerName }}</span>
+      </div>
+    </div>
 
     <nav class="nav">
       <RouterLink
@@ -58,6 +74,13 @@ const items = [
   overflow-y: auto;
 }
 
+.brand-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
 .brand {
   position: relative;
   left: -6px;
@@ -68,6 +91,47 @@ const items = [
   color: inherit;
   text-decoration: none;
   text-align: center;
+}
+
+.printer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(80, 145, 225, 0.16);
+  background: #e8f3ff;
+  color: #436583;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.printer-chip .printer-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.printer-chip .dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #a4b4c6;
+}
+
+.printer-chip.ok .dot {
+  background: #2cc077;
+}
+
+.printer-chip.warn .dot {
+  background: #f0a23a;
+}
+
+.printer-chip.bad .dot {
+  background: #ec5b5b;
 }
 
 .brand-icon {
@@ -172,6 +236,14 @@ const items = [
     z-index: 20;
   }
 
+  .brand-wrap {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
   .brand {
     flex-direction: row;
     align-items: center;
@@ -180,6 +252,15 @@ const items = [
     min-width: 0;
     padding-left: 0;
     left: 0;
+  }
+
+  .printer-chip {
+    padding: 4px 9px;
+    font-size: 11.5px;
+  }
+
+  .printer-chip .printer-name {
+    max-width: 96px;
   }
 
   .brand-icon {
@@ -229,6 +310,10 @@ const items = [
 
 @media (max-width: 640px) {
   .brand-text {
+    display: none;
+  }
+
+  .printer-chip {
     display: none;
   }
 

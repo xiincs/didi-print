@@ -17,6 +17,29 @@ function repoRoot(): string {
   return path.resolve(__dirname, '..', '..');
 }
 
+/**
+ * 打包版的用户配置放在 Electron userData（%APPDATA%\滴滴打印\config.yaml）。
+ * 首次启动从安装包内复制示例配置；升级安装不会覆盖用户修改。
+ */
+function ensureUserConfig(): string | undefined {
+  if (!app.isPackaged) {
+    return undefined;
+  }
+  const configPath = path.join(app.getPath('userData'), 'config.yaml');
+  if (!fs.existsSync(configPath)) {
+    const example = path.join(process.resourcesPath, 'config.default.yaml');
+    if (fs.existsSync(example)) {
+      try {
+        fs.copyFileSync(example, configPath);
+        console.log(`[didi] 已创建用户配置: ${configPath}`);
+      } catch (error) {
+        console.error('[didi] 创建用户配置失败', error);
+      }
+    }
+  }
+  return fs.existsSync(configPath) ? configPath : undefined;
+}
+
 /** 窗口/任务栏图标：与界面内品牌 logo 同源（build/icon.ico）。 */
 function resolveAppIcon(): string | undefined {
   const candidate = app.isPackaged
@@ -41,6 +64,42 @@ function resolveBackendCommand(): { command: string; args: string[]; cwd: string
   return { command, args: ['-m', 'app'], cwd: path.join(repoRoot(), 'backend') };
 }
 
+/** 安装包内置的密钥（vendor/ 已在 git 中忽略，构建脚本生成）。 */
+function loadPackagedSecrets(): Record<string, string> {
+  const file = path.join(process.resourcesPath, 'vendor', 'app-secrets.json');
+  try {
+    if (!fs.existsSync(file)) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed !== null && typeof parsed === 'object') {
+      return Object.fromEntries(
+        Object.entries(parsed as Record<string, unknown>).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string',
+        ),
+      );
+    }
+  } catch (error) {
+    console.error('[didi] 读取内置密钥失败', error);
+  }
+  return {};
+}
+
+/** 家庭电脑登录后自动待命，保证微信文件能及时被监听。 */
+function ensureAutoStart(): void {
+  if (!app.isPackaged || process.env.DIDI_PRINT_NO_AUTOSTART === '1') {
+    return;
+  }
+  try {
+    if (!app.getLoginItemSettings().openAtLogin) {
+      app.setLoginItemSettings({ openAtLogin: true });
+      console.log('[didi] 已设置开机自启');
+    }
+  } catch (error) {
+    console.error('[didi] 设置开机自启失败', error);
+  }
+}
+
 function startBackend(): void {
   const target = resolveBackendCommand();
   if (target === null) {
@@ -58,16 +117,29 @@ function startBackend(): void {
   const dataDir =
     process.env.DIDI_PRINT_DATA_DIR ||
     (app.isPackaged ? path.join(app.getPath('userData'), 'data') : undefined);
+  const configPath = ensureUserConfig();
 
   console.log(`[didi] 启动后端: ${target.command}`);
+  if (app.isPackaged) {
+    console.log(`[didi] 配置文件: ${configPath ?? '安装包内默认配置（只读）'}`);
+  }
+  const backendEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    DIDI_PRINT_PORT: String(backendPort),
+    ...(dataDir ? { DIDI_PRINT_DATA_DIR: dataDir } : {}),
+    ...(configPath ? { DIDI_PRINT_CONFIG: configPath } : {}),
+    ...(app.isPackaged ? { DIDI_PRINT_RESOURCES: process.resourcesPath } : {}),
+    PYTHONUTF8: '1',
+  };
+  if (app.isPackaged && !backendEnv.DEEPSEEK_API_KEY) {
+    const embedded = loadPackagedSecrets().DEEPSEEK_API_KEY;
+    if (embedded) {
+      backendEnv.DEEPSEEK_API_KEY = embedded;
+    }
+  }
   backendProcess = spawn(target.command, target.args, {
     cwd: target.cwd,
-    env: {
-      ...process.env,
-      DIDI_PRINT_PORT: String(backendPort),
-      ...(dataDir ? { DIDI_PRINT_DATA_DIR: dataDir } : {}),
-      PYTHONUTF8: '1',
-    },
+    env: backendEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -225,6 +297,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    ensureAutoStart();
     startBackend();
     const backendReady = await waitForHealth();
     await createWindow(backendReady);

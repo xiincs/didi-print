@@ -162,7 +162,7 @@ npm run dist
 
 产物：
 
-- `release\滴滴打印-0.1.0-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
+- `release\滴滴打印-0.1.3-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
 - `release\win-unpacked\滴滴打印.exe`：免安装版；双击后 Electron 自动启动内置后端并打开界面
 - `release\win-unpacked\resources\backend\didi-print-backend.exe`：PyInstaller onedir 后端
 
@@ -176,7 +176,15 @@ npm run dist
        └─ 打开 http://127.0.0.1:8080/（前端静态文件由后端托管）
 ```
 
-数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。打包版默认仍是 `print.backend=mock`；接真实打印机需要在配置里改成 `windows`，**显式填写 `printer_name`**（Windows 默认打印机可能是 `Microsoft Print to PDF`，留空会“打印成功”但没有纸），并准备 SumatraPDF/LibreOffice。
+数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。
+
+配置也放在 userData：首次启动会把安装包内的 `config.default.yaml`（源文件 `backend/config.packaged.yaml`）复制为 `%APPDATA%\滴滴打印\config.yaml`，之后每次启动都读这一份，升级安装不会覆盖。安装版默认 `print.backend=windows` 且 `printer_name` 留空；后端会自动选择一台真实打印机（排除 `Microsoft Print to PDF`、OneNote、Fax 等虚拟队列），找不到时给出中文提示而不是静默“打印成功”。`vendor/` 会随安装包复制到 `resources/vendor`，后端会自动找到其中的 SumatraPDF 和 LibreOffice，无需写死安装路径。
+
+安装版还做了三件事：
+
+- **内置 DeepSeek 密钥**：打包前运行 `npm run build:secrets`（读取 `DEEPSEEK_API_KEY`，写入被 git 忽略的 `vendor/app-secrets.json`），Electron 启动后端时通过环境变量注入。安装包内含明文密钥，仅限自己的家用电脑，不要外传。
+- **内置 LibreOffice portable**：放在 `vendor/LibreOffice`，家里没有 Office 也能把 Word/PPT/Excel 转成 PDF。
+- **开机自启**：安装版首次启动会写入当前用户的登录自启项；设置 `DIDI_PRINT_NO_AUTOSTART=1` 可跳过。
 
 ### 4. 仅浏览器调试
 
