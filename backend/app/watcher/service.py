@@ -38,8 +38,10 @@ _SUPPORTED_SUFFIXES = {
 # 微信真正存放“收到的文件”的目录（相对账号目录）。
 # 4.x：msg/file；3.x：FileStorage/File。
 _FILE_SUBDIRS = ("msg/file", "FileStorage/File")
-# 图片缓存目录（4.x）：msg/attach/<会话>/<月份>/Img/*.dat。
-_IMAGE_SUBDIRS = ("msg/attach",)
+# 图片缓存目录：4.x 是 msg/attach/<会话>/<月份>/Img/*.dat；
+# 3.x 是 FileStorage/MsgAttach/<会话>/Image/<月份>/*.dat 或 FileStorage/Image/<月份>/*.dat。
+_IMAGE_SUBDIRS = ("msg/attach", "FileStorage/MsgAttach", "FileStorage/Image")
+_IMAGE_DIR_NAMES = {"img", "image"}
 
 # 兜底监听整个微信根目录时要绕开的缓存/小程序目录，避免把广告图当作业。
 _EXCLUDED_PARTS = {"applet", "cache", "temp", "thumb", "video", "emoticon"}
@@ -63,6 +65,17 @@ def _is_excluded(path: Path, base: Path | None = None) -> bool:
         except ValueError:
             parts = path.parts
     return any(part.lower() in _EXCLUDED_PARTS for part in parts[:-1])
+
+
+def _has_image_component(path: Path) -> bool:
+    """路径自身或最近三层父目录里是否有 Img/Image（兼容 4.x/3.x 布局）。"""
+    names = [
+        name.lower()
+        for name in [path.name, *(parent.name for parent in list(path.parents)[:3])]
+    ]
+    if any(name in _EXCLUDED_PARTS for name in names):
+        return False
+    return any(name in _IMAGE_DIR_NAMES for name in names)
 
 
 class _Handler(FileSystemEventHandler):
@@ -280,11 +293,11 @@ class WatchService:
             )
 
     def _is_image_dat(self, path: Path) -> bool:
-        if path.parent.name.lower() != "img":
+        if path.stem.lower().endswith(("_t", "_h")):
             return False
-        if path.stem.endswith(("_t", "_h")):
+        if not any(path.is_relative_to(target) for target in self._image_targets):
             return False
-        return any(path.is_relative_to(target) for target in self._image_targets)
+        return _has_image_component(path)
 
     @staticmethod
     def _recently_written(path: Path) -> bool:
@@ -381,11 +394,9 @@ class WatchService:
             temp = temp_dir / decoded.name
             temp.write_bytes(decoded.data)
             session = ""
-            if (
-                len(path.parents) > 3
-                and path.parents[3].name.lower() == "attach"
-            ):
-                session = path.parents[2].name
+            parents = list(path.parents)
+            if len(parents) > 3 and parents[3].name.lower() in {"attach", "msgattach"}:
+                session = parents[2].name
             try:
                 result = self.ingest.ingest(
                     temp,
@@ -515,7 +526,7 @@ class WatchService:
         seen: set[str] = set()
         for target in (self._image_targets if targets is None else targets):
             for dirpath, _dirnames, filenames in os.walk(target):
-                if Path(dirpath).name.lower() != "img":
+                if not _has_image_component(Path(dirpath)):
                     continue
                 for filename in filenames:
                     lower = filename.lower()

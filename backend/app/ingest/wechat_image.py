@@ -1,8 +1,11 @@
-"""本地解码微信 4.x 图片缓存（V1/V2 .dat）。
+"""本地解码微信 3.x / 4.x 图片缓存（V1/V2 .dat）。
 
-微信 PC 端收到的图片不在普通目录里，而是保存在::
+微信 PC 端收到的图片不在普通目录里，4.x 保存在::
 
     <账号>/msg/attach/<会话>/<YYYY-MM>/Img/<md5>{,_h,_t}.dat
+
+3.x 则保存在 ``<账号>/FileStorage/MsgAttach/<会话>/Image/<YYYY-MM>/``
+或 ``<账号>/FileStorage/Image/<YYYY-MM>/``。
 
 V2 容器结构（V1 只有固定 AES 密钥不同）::
 
@@ -210,8 +213,12 @@ def _decoded_name(base: Path, fmt: str, mtime: float) -> str:
 
 
 def _account_dir(path: Path) -> Path | None:
+    """定位 .dat 所属账号目录（兼容 4.x msg/attach 与 3.x FileStorage）。"""
     for parent in path.parents:
-        if parent.name.lower() == "msg" and (parent.parent / "msg" / "attach").is_dir():
+        name = parent.name.lower()
+        if name == "msg" and (parent.parent / "msg" / "attach").is_dir():
+            return parent.parent
+        if name == "filestorage":
             return parent.parent
     return None
 
@@ -237,10 +244,9 @@ class _Samples:
     has_v1: bool = False
 
 
-def _collect_samples(attach_dir: Path) -> _Samples:
+def _collect_samples(account_dir: Path) -> _Samples:
+    """收集账号下最近的图片缓存样本，用于推导密钥（4.x / 3.x 布局）。"""
     samples = _Samples()
-    if not attach_dir.is_dir():
-        return samples
 
     def _by_mtime(paths):
         def mtime(path: Path) -> float:
@@ -251,9 +257,20 @@ def _collect_samples(attach_dir: Path) -> _Samples:
 
         return sorted(paths, key=mtime, reverse=True)[:64]
 
-    candidates = _by_mtime(attach_dir.glob("*/*/Img/*_t.dat"))
-    if not candidates:
-        candidates = _by_mtime(attach_dir.glob("*/*/Img/*.dat"))
+    modern = account_dir / "msg" / "attach"
+    legacy_attach = account_dir / "FileStorage" / "MsgAttach"
+    legacy_image = account_dir / "FileStorage" / "Image"
+    try:
+        candidates = _by_mtime(modern.glob("*/*/Img/*_t.dat"))
+        if not candidates:
+            candidates = _by_mtime(modern.glob("*/*/Img/*.dat"))
+        candidates = (
+            candidates
+            + _by_mtime(legacy_attach.glob("*/Image/*/*.dat"))
+            + _by_mtime(legacy_image.glob("*/*.dat"))
+        )[:64]
+    except OSError:
+        return samples
 
     for path in candidates:
         try:
@@ -322,8 +339,7 @@ def _find_uin_key(
 
 def derive_keys(account_dir: Path, *, max_value: int = 2**32) -> ImageKeys | None:
     """从本机账号信息推导图片密钥；不需要微信正在运行。"""
-    attach_dir = account_dir / "msg" / "attach"
-    samples = _collect_samples(attach_dir)
+    samples = _collect_samples(account_dir)
     suffix = _account_suffix(account_dir)
     wxid = _normalize_wxid(account_dir)
 
@@ -502,7 +518,7 @@ class WechatImageDecoder:
             return derived
 
     def _cache_valid(self, account_dir: Path, keys: ImageKeys) -> bool:
-        samples = _collect_samples(account_dir / "msg" / "attach")
+        samples = _collect_samples(account_dir)
         return _aes_key_works(keys.aes_key, samples.templates) or samples.has_v1
 
     def _load_cache(self) -> dict[str, ImageKeys]:

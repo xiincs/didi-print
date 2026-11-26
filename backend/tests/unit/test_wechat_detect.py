@@ -87,6 +87,27 @@ def test_content_dirs_prefer_file_subdirectory(tmp_path):
     assert image_targets == [account / "msg" / "attach"]
 
 
+def test_content_dirs_support_wechat_3x_image_layout(tmp_path):
+    account = tmp_path / "WeChat Files" / "wxid_test"
+    file_dir = account / "FileStorage" / "File"
+    file_dir.mkdir(parents=True)
+    image_dir = account / "FileStorage" / "MsgAttach"
+    image_dir.mkdir(parents=True)
+
+    settings = _settings(tmp_path)
+    service = WatchService(settings, ingest=None)  # type: ignore[arg-type]
+    detection = WechatDetection(roots=[tmp_path / "WeChat Files"])
+
+    file_targets, image_targets = service._content_dirs(detection)
+    service._image_targets = image_targets
+
+    assert file_targets == [file_dir]
+    assert image_targets == [image_dir]
+    dat = image_dir / "hash" / "Image" / "2026-11" / "abc.dat"
+    assert service._is_image_dat(dat)
+    assert not service._is_image_dat(image_dir / "hash" / "Thumb" / "2026-11" / "abc.dat")
+
+
 def test_live_events_ignore_stale_wechat_files(tmp_path):
     file_dir = tmp_path / "account" / "msg" / "file" / "2026-11"
     file_dir.mkdir(parents=True)

@@ -15,6 +15,7 @@ from app.ingest.wechat_image import (
     V2_MAGIC,
     ImageKeys,
     WechatImageDecoder,
+    _account_dir,
     _find_uin_key,
     _hevc_offset,
     _normalize_wxid,
@@ -58,6 +59,34 @@ def test_decode_v1_uses_fixed_key():
 
     assert fmt == "png"
     assert blob == image
+
+
+def _v1_container(image: bytes) -> bytes:
+    padding = AES.new(b"cfcd208495d565ef", AES.MODE_ECB).encrypt(b"\x10" * 16)
+    return V1_MAGIC + struct.pack("<LL", 0, 0) + b"\x00" + padding + image
+
+
+def test_account_dir_supports_wechat_3x_layout(tmp_path):
+    account = tmp_path / "WeChat Files" / "wxid_test"
+    dat = account / "FileStorage" / "MsgAttach" / "hash" / "Image" / "2026-11" / "abc.dat"
+
+    assert _account_dir(dat) == account
+
+
+def test_decode_base_wechat_3x_v1(tmp_path):
+    account = tmp_path / "WeChat Files" / "wxid_test"
+    img_dir = account / "FileStorage" / "Image" / "2026-11"
+    img_dir.mkdir(parents=True)
+    image = _png(64, 48)
+    base = img_dir / "abc.dat"
+    base.write_bytes(_v1_container(image))
+
+    decoder = WechatImageDecoder(tmp_path / "keys.json")
+    decoded = decoder.decode_base(base)
+
+    assert decoded is not None
+    assert decoded.format == "png"
+    assert decoded.data == image
 
 
 def test_returns_wxgf_container_untouched():
