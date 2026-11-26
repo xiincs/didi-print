@@ -18,7 +18,7 @@
 | 数据 | SQLite + 本地文件目录 | 作业文件不出局域网 |
 | 文档转换 | Word COM（开发机）/ LibreOffice portable（家里） | 不依赖 WPS 会员 |
 | 图片整理 | 本地 OpenCV 分析 + 自动摆正/裁纸/去阴影/拆双页 | 图片不出内网；预览即最终打印页面 |
-| 打印 | Mock 后端 + SumatraPDF/Windows 队列 | 开发机无打印机，先模拟验收 |
+| 打印 | Mock 后端 + SumatraPDF/Windows 队列 | 开发机已接 HP LaserJet M1005，真机链路已验证 |
 
 ### 运行拓扑
 
@@ -82,6 +82,17 @@ pip install -e ".[dev]"
 copy config.example.yaml config.yaml     # 首次运行
 python -m app                            # http://127.0.0.1:8080/healthz
 ```
+
+本机已接 HP LaserJet M1005 时，`backend/config.yaml` 的最小改动：
+
+```yaml
+print:
+  backend: windows
+  printer_name: "HP LaserJet M1005"       # 不要留空：系统默认可能是 Microsoft Print to PDF
+  sumatra_path: "../vendor/SumatraPDF/SumatraPDF.exe"
+```
+
+SumatraPDF 3.6.1 便携版解压到 `vendor/SumatraPDF/`（该目录默认不提交 Git）。
 
 DeepSeek 密钥只从环境变量读取，不写入仓库：
 
@@ -165,7 +176,7 @@ npm run dist
        └─ 打开 http://127.0.0.1:8080/（前端静态文件由后端托管）
 ```
 
-数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。默认仍是 `print.backend=mock`；接真实打印机需要在配置里改成 `windows` 并准备 SumatraPDF/LibreOffice（见后文“尚未接入”）。
+数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。打包版默认仍是 `print.backend=mock`；接真实打印机需要在配置里改成 `windows`，**显式填写 `printer_name`**（Windows 默认打印机可能是 `Microsoft Print to PDF`，留空会“打印成功”但没有纸），并准备 SumatraPDF/LibreOffice。
 
 ### 4. 仅浏览器调试
 
@@ -191,23 +202,24 @@ npm run build:web      # 或 npm run dev:web
 - 目录边界、配置模型（YAML + pydantic 校验）、SQLite schema/仓储、结构化日志。
 - FastAPI 应用、`/healthz`、文件列表/缩略图、聊天、打印机状态、WebSocket 事件总线。
 - PydanticAI 2.73 Agent 工厂（DeepSeek `deepseek-flash`）、7 个白名单工具、规则兜底、确认状态机与令牌失效。
-- Mock 打印后端（PDF + job.json + 状态注入）、Windows/SumatraPDF 后端骨架。
+- Mock 打印后端（PDF + job.json + 状态注入）、Windows/SumatraPDF 后端。
 - **打印主链路**：PDF/图片/Word → 单一 PDF（PyMuPDF 合并、页码、横竖向）→ Mock 提交 + 落库 + 幂等。
+- **真机打印（2026-11-26 实测）**：HP LaserJet M1005（USB001，A4/黑白/无自动双面）经 SumatraPDF 3.6.1 → Windows 打印队列；首页直打、队列清空 → `completed`、WebSocket `print.updated` 均已验证；脱机/缺纸/卡纸在提交前直接给出中文提示。
 - **定制打印 Agent**：自然语言 → 通用结构化文档（文本/拼音/列表/表格/田字格/分页）→ Edge PDF 预览 → 打印；支持多轮修改。
 - DeepSeek **Search API**（`POST /v1/tools/search`）联网检索已实测；注意 PydanticAI `WebSearch` 与 DeepSeek Chat 接口不兼容。
 - 微信目录探测、稳定检测、入库去重；微信 4.x 图片 `.dat` 解码（V1/V2，密钥本地推导）与图片会话接收名单。
 - **图片智能整理**：本地分析纸张边界、倾斜、双页、阴影和清晰度；自动摆正、裁到纸边、白底黑字（去灰底/阴影/浅色横线）、拆双页，并按 A4 排版；预览默认显示最终打印页面，可切原图；支持逐张“用原图/转一下/拆分/不裁边”；模糊或过暗的图片在打印前要求确认；后台分析完成后通过 WebSocket 刷新文件卡片。
 - 文档转换后端、古诗注音模板与 Edge PDF 渲染。
 - Vue 3 大屏/手机响应式页面：首页按原型重排（固定视口、模块内滚动）、新增“定制打印”第二页；切图素材在 `frontend/src/assets/proto/`。
-- 后端 72 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
+- 后端 106 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
 - Electron 打包：`npm run dist` 产出 NSIS 安装包；双击启动时 Electron 自动拉起内置后端（2026-11-25 实测）。
 
 尚未验证 / 未接通：
 
-- 真实 HP 打印机、Windows 打印队列（SumatraPDF）、Word/LibreOffice 真实作业版式对比。
+- Word/LibreOffice 真实作业版式对比；Windows 后端取消任务仍不支持。
 - PIN 配对鉴权尚未接入路由。
 - 微信 4.x `.dat` 已实现（V1/V2；`wxgf` 实况照片需本机 ffmpeg 提取静态画面）；3.x 仍未覆盖。
-- 打包版默认 `print.backend=mock`；真实 Windows 打印还需要配置 SumatraPDF/打印机，并准备 LibreOffice（`vendor/` 目前只有说明文件）。
+- 打包版默认 `print.backend=mock`；真机部署需配置 `printer_name` 与 SumatraPDF（`vendor/SumatraPDF` 已放好，默认不提交），LibreOffice 尚未准备。
 - 图片检测阈值和双页判定目前用合成样本验证，需用真实作业照片校准；扫描型 PDF 的页级优化、Word/PDF 内嵌图片不修改。
 - 首页/定制打印页的最终视觉仍需按原型逐项人工验收。
 
@@ -216,6 +228,6 @@ npm run build:web      # 或 npm run dev:web
 1. UI 按 `docs/原型图-v1.png` 逐项验收并微调（用户负责视觉）。
 2. 微信目录/收件箱真实样本联调：3.x 图片、真实班级群与接收名单回归。
 3. 用真实作业照片校准图片检测阈值（倾斜/阴影/双页误报率）并回归打印样张。
-4. Windows/SumatraPDF + HP 实机验收；Word COM 与 LibreOffice 版式对比。
+4. Windows 打印取消/重试与多页回归；Word COM 与 LibreOffice 版式对比。
 5. 定制打印 Agent 质量与费用观察（块类型、超时、失败重试、来源展示）。
 6. PIN 配对、局域网限制、日志/清理、安装与更新。

@@ -341,6 +341,10 @@ export const useAppStore = defineStore('app', {
               fileRefreshTimer = null;
               void this.loadFiles();
             }, 250);
+          } else if (payload.type === 'print.updated') {
+            // 打印队列清空/失败：刷新任务记录和打印机状态。
+            void this.loadJobs();
+            void this.refreshStatus();
           }
         } catch {
           // 忽略非 JSON 消息

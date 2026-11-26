@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import suppress
 from datetime import datetime
 
 from app import __version__
@@ -74,6 +75,7 @@ class AppRuntime:
             settings, self.ingest_service, on_ingested=self._on_file_ingested
         )
         self.wechat_detection: WechatDetection | None = None
+        self._print_monitor_task: asyncio.Task[None] | None = None
 
         poem_search = PoemSearchService(
             DeepSeekPoemSearch(settings.agent),
@@ -112,15 +114,44 @@ class AppRuntime:
         else:
             logger.info("目录监听未启动（wechat.enabled=false 或 DIDI_PRINT_WATCH=0）")
 
+        # Mock 后端自己维护任务状态，不需要轮询真实队列。
+        if self.printer_backend.name != "mock":
+            self._print_monitor_task = asyncio.create_task(self._monitor_print_jobs())
+
         logger.info(
             "滴滴打印后端已启动 v%s，数据目录 %s", __version__, self.settings.data_path
         )
 
     async def stop(self) -> None:
+        if self._print_monitor_task is not None:
+            self._print_monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._print_monitor_task
+            self._print_monitor_task = None
         self.watcher.stop()
         self.image_analysis.shutdown()
         self.db.close()
         logger.info("滴滴打印后端已停止")
+
+    async def _monitor_print_jobs(self) -> None:
+        """轮询真实打印队列，把“已发送”推进为“完成/失败”（FR-4.5）。"""
+        interval = self.settings.print.queue_poll_seconds
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                changed = await self.print_service.refresh_active()
+            except Exception:
+                logger.exception("轮询打印任务状态失败")
+                continue
+            for job in changed:
+                logger.info("打印任务 %s 状态更新为 %s", job.id, job.status.value)
+                await self.events.publish(
+                    {
+                        "type": "print.updated",
+                        "job_id": job.id,
+                        "status": job.status.value,
+                    }
+                )
 
     # ---------- 微信图片接收名单 ----------
 

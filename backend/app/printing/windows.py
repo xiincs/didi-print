@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from app.config import Settings
@@ -20,6 +22,7 @@ from app.printing.base import (
     PrinterBackend,
     PrinterCapabilities,
     PrinterError,
+    PrinterState,
     PrinterStatus,
     PrinterUnavailable,
     PrintJobState,
@@ -28,6 +31,14 @@ from app.printing.base import (
 from app.printing.capabilities import query_capabilities, query_status
 
 logger = logging.getLogger(__name__)
+
+# 这些状态继续提交只会让任务堆在队列里，家人却以为已经打印。
+_BLOCKING_STATES = {
+    PrinterState.OFFLINE,
+    PrinterState.PAPER_OUT,
+    PrinterState.JAMMED,
+    PrinterState.ERROR,
+}
 
 
 def _find_sumatra(settings: Settings) -> Path | None:
@@ -63,20 +74,61 @@ def _print_settings(options: PrintOptions) -> str:
 
 class WindowsPrinter(PrinterBackend):
     name = "windows"
+    # 每次查询要启动一次 PowerShell（约 1.5 秒），界面和多个 API 会重复读取。
+    # 界面缓存 10 秒；打印监控走 _fresh_status() 强制实时查询。
+    _STATUS_TTL_SECONDS = 10.0
+    _CAPABILITIES_TTL_SECONDS = 60.0
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.printer_name = settings.print.printer_name
+        self._capabilities_cache: tuple[float, PrinterCapabilities] | None = None
+        self._status_cache: tuple[float, PrinterStatus] | None = None
+        # 串行化 PowerShell 查询：/api/printers 与 /api/system/status 会并发刷新。
+        self._query_lock = threading.RLock()
+
+    def _fresh_status(self) -> PrinterStatus:
+        with self._query_lock:
+            status = query_status(self.printer_name)
+            self._status_cache = (time.monotonic(), status)
+            return status
 
     def capabilities(self) -> PrinterCapabilities:
-        return query_capabilities(self.printer_name)
+        with self._query_lock:
+            now = time.monotonic()
+            if (
+                self._capabilities_cache is not None
+                and now - self._capabilities_cache[0] < self._CAPABILITIES_TTL_SECONDS
+            ):
+                return self._capabilities_cache[1]
+            capabilities = query_capabilities(self.printer_name)
+            self._capabilities_cache = (now, capabilities)
+            return capabilities
 
     def status(self) -> PrinterStatus:
-        return query_status(self.printer_name)
+        with self._query_lock:
+            now = time.monotonic()
+            if (
+                self._status_cache is not None
+                and now - self._status_cache[0] < self._STATUS_TTL_SECONDS
+            ):
+                return self._status_cache[1]
+            status = query_status(self.printer_name)
+            self._status_cache = (now, status)
+            return status
 
     def submit(self, pdf_path: Path, options: PrintOptions, job_id: str) -> PrintJobState:
         if not pdf_path.is_file():
             raise PrinterError("打印文件不存在，无法提交。")
+
+        # 真机预检：脱机/缺纸/卡纸时直接给出中文指引，避免任务悄悄堆在队列里。
+        # 读不到状态（UNKNOWN）时不拦截，仍按原流程提交。
+        status = self._fresh_status()
+        if status.state in _BLOCKING_STATES:
+            raise PrinterError(
+                status.message or "打印机当前不可用，请检查电源和 USB 线后重试。"
+            )
+
         sumatra = _find_sumatra(self.settings)
         if sumatra is None:
             raise PrinterUnavailable(
@@ -121,15 +173,32 @@ class WindowsPrinter(PrinterBackend):
         return False
 
     def job_state(self, job_id: str) -> PrintJobState:
-        status = self.status()
-        if status.queue_jobs == 0:
+        """按 Windows 队列推断任务状态（FR-4.5）。
+
+        队列清空且打印机没有报错 → 视为完成；这是家用打印机能拿到的最强信号，
+        文案仍然提醒家人到打印机旁确认纸张，不宣称“物理输出已完成”。
+        """
+        status = self._fresh_status()
+        if status.queue_jobs is None:
             return PrintJobState(
                 job_id=job_id,
                 state=BackendJobState.UNKNOWN,
-                message="打印队列已清空；打印机无传感器反馈，请到打印机旁确认。",
+                message="暂时读不到打印队列，请到打印机旁确认。",
+            )
+        if status.queue_jobs > 0:
+            return PrintJobState(
+                job_id=job_id,
+                state=BackendJobState.PRINTING,
+                message=status.message or "正在打印…",
+            )
+        if status.state in {PrinterState.ONLINE, PrinterState.TONER_LOW}:
+            return PrintJobState(
+                job_id=job_id,
+                state=BackendJobState.COMPLETED,
+                message="打印队列已清空，请到打印机旁确认纸张。",
             )
         return PrintJobState(
             job_id=job_id,
-            state=BackendJobState.PRINTING if status.queue_jobs else BackendJobState.UNKNOWN,
-            message=status.message,
+            state=BackendJobState.UNKNOWN,
+            message=status.message or "暂时读不到打印机状态。",
         )

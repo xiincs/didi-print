@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 from app.config import Settings
@@ -155,13 +156,43 @@ class PrintService:
             return None
         state = await asyncio.to_thread(self.backend.job_state, job_id)
         status = _STATE_TO_STATUS.get(state.state, PrintJobStatus.UNKNOWN)
+        if status is PrintJobStatus.UNKNOWN:
+            # 读不到队列时保留“已发送”，不要用一次查询失败覆盖真实状态。
+            return record
         completed_at = (
             utcnow()
             if status in {PrintJobStatus.COMPLETED, PrintJobStatus.FAILED, PrintJobStatus.CANCELLED}
             else record.completed_at
         )
-        self.jobs.update_status(job_id, status, error=state.message or None, completed_at=completed_at)
+        # 只有失败才把提示写进 error；完成文案不应出现在错误位置。
+        error = state.message if status is PrintJobStatus.FAILED else None
+        self.jobs.update_status(job_id, status, error=error, completed_at=completed_at)
         return self.jobs.get(job_id)
+
+    async def refresh_active(
+        self, max_age: timedelta = timedelta(minutes=30)
+    ) -> list[PrintJobRecord]:
+        """刷新所有在队列中的任务；没有活动任务时不碰打印机。
+
+        超过 ``max_age`` 的历史任务不再轮询，避免打印机长期不可用时
+        每隔几秒重复查询 PowerShell。
+        """
+        now = utcnow()
+        changed: list[PrintJobRecord] = []
+        for job in self.jobs.list_by_status(PrintJobStatus.SUBMITTED):
+            # 切换后端（如 mock → windows）后，旧任务不能拿当前队列推断状态。
+            if job.backend != self.backend.name:
+                continue
+            if job.submitted_at is not None and now - job.submitted_at > max_age:
+                continue
+            try:
+                record = await self.refresh(job.id)
+            except Exception:
+                logger.exception("刷新打印任务 %s 状态失败", job.id)
+                continue
+            if record is not None and record.status is not job.status:
+                changed.append(record)
+        return changed
 
     async def cancel(self, job_id: str) -> PrintJobRecord | None:
         record = self.jobs.get(job_id)

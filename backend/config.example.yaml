@@ -36,7 +36,7 @@ wechat:
 
 print:
   backend: mock               # mock | windows
-  printer_name: ""            # 空 = 系统默认打印机
+  printer_name: ""            # 空 = 系统默认打印机；默认可能是 Microsoft Print to PDF，真机请显式填写
   mock_dir: "mock_printer"    # 相对 storage.data_dir；也可填绝对路径
   sumatra_path: "./vendor/SumatraPDF/SumatraPDF.exe"
   queue_poll_seconds: 2.0

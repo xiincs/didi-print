@@ -328,6 +328,16 @@ class PrintJobRepository:
             ).fetchall()
         return [self._row_to_model(row) for row in rows]
 
+    def list_by_status(
+        self, status: PrintJobStatus, limit: int = 50
+    ) -> list[PrintJobRecord]:
+        with self.db.lock:
+            rows = self.db.connection.execute(
+                "SELECT * FROM print_jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                (status.value, limit),
+            ).fetchall()
+        return [self._row_to_model(row) for row in rows]
+
 
 class ChatRepository:
     def __init__(self, db: Database) -> None:

@@ -154,19 +154,19 @@ Remove-Item -Recurse -Force backend\data
 | Electron 主进程/preload、单实例、托管后端 | 编译通过；GUI 运行未正式验收 | `electron/main.ts` |
 | 演示数据/模拟打印脚本 | 可用 | `scripts/seed-demo.py`、`scripts/mock-print-demo.py` |
 | PyInstaller + electron-builder 打包 | 已实测；`npm run dist` 产出 NSIS 安装包与免安装版，双击自动拉起后端 | `scripts/build-backend.ps1`、`electron-builder.yml` |
+| Windows/SumatraPDF + HP M1005 真机打印 | 2026-11-26 已验收：USB001、A4/黑白/无自动双面；首页直打、队列清空→`completed`、WS `print.updated` 均通过 | `printing/windows.py`、`printing/service.py` |
 
 ### 2.2 明确未完成（不要误判为 bug）
 
-1. **真实 Windows/SumatraPDF 打印未验收**：主链路已通 Mock；Windows 后端仍需 SumatraPDF 与真实打印机。
+1. **Windows 打印取消仍未实现**：真机打印已验收（2026-11-26，HP LaserJet M1005 + SumatraPDF 3.6.1）；SumatraPDF 不返回 spooler job id，`cancel()` 仍返回 false。多份/纸张回归、Word/LibreOffice 版式对比也未做。
 2. **微信监听默认关闭**：开发骨架为安全起见不自动扫描真实微信目录。要测需 `$env:DIDI_PRINT_WATCH="1"`。
 3. **微信 `.dat` 解码**：4.x V1/V2 已实现并缓存密钥（提交 486ff6b）；`wxgf` 实况照片通过 ffmpeg 取第一帧（2026-11-26 实测）；仍缺 3.x 真机样本。
 4. **DeepSeek 联网搜索已走独立 Search API**（`POST /v1/tools/search`，2026-11-24 实测成功）；注意 PydanticAI 的 `WebSearch` 能力与 DeepSeek 的 OpenAI Chat 接口不兼容（需要 Responses API），不要再回到那条路径。
 5. **PIN 配对未接入路由**：`web/auth.py` 只是服务骨架；当前仅靠 `lan_only` 限制访问。
-6. **真实 HP 打印机/Windows 队列未验收**：`printing/windows.py` 需要 SumatraPDF，尚未提交真实打印。
-7. **Electron 安装包已构建**：2026-11-25 实测 `npm run dist` 与免安装版启动；仍缺代码签名与真实打印机配置。
-8. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
-9. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
-10. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
+6. **Electron 安装包已构建**：2026-11-25 实测 `npm run dist` 与免安装版启动；仍缺代码签名。
+7. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
+8. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
+9. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
 
 ---
 
@@ -311,7 +311,7 @@ python -m app
 - [ ] `lan_only` 中间件：非私网 IP 返回 403（本机需伪造客户端地址，后续可加测试）
 - [ ] 日志不出现 API Key；`DIDI_PRINT_LOG_JSON=1` 输出 JSON 行
 
-### 4.3 本机“真机”检查（无真实打印机）
+### 4.3 本机真机检查（HP LaserJet M1005 已连接）
 
 本机可用于验证的能力：
 
@@ -325,9 +325,12 @@ Get-ChildItem C:\Windows\Fonts -Filter "Noto*" | Select-Object -First 10 Name
 - [ ] LibreOffice portable：本机尚未安装；下一轮可装到 `vendor/LibreOffice`，对比 Word COM 的中文版式
 - [ ] Edge headless 注音 PDF：已用《静夜思》验证，重新回归 `content/studio.py` + `renderer/edge_pdf.py`
 - [ ] 字体嵌入：检查 PDF 预览中中文、拼音声调不缺失
-- [ ] `Microsoft Print to PDF`：把 `config.yaml` 的 `print.backend` 改为 `windows`，`printer_name` 填 `Microsoft Print to PDF`，调用 `/api/printers` 查询能力；真实提交还需要 SumatraPDF（见下）
-- [ ] SumatraPDF：本机未安装；放到 `vendor/SumatraPDF/` 后，Windows 后端才能 `submit`
-- [ ] HP LaserJet M1005：驱动存在但设备未连接；确认 USB 连接、`Get-Printer` 状态和端口，等硬件到位再验收
+- [x] `Windows` 后端：`config.yaml` 已切到 `print.backend: windows`，`printer_name` 显式填 `HP LaserJet M1005`；`/api/printers` 返回在线、A4、黑白、无自动双面（2026-11-26）。
+- [x] SumatraPDF：3.6.1 便携版已放入 `vendor/SumatraPDF/SumatraPDF.exe`（2026-11-26），Windows 后端可 `submit`。
+- [x] HP LaserJet M1005：USB001 在线；多次实测 SumatraPDF → Windows 队列 → 出纸（含 API 直打）。注意系统默认打印机是 `Microsoft Print to PDF`，配置不能留空。
+- [x] 查询开销：单次 PowerShell 状态查询约 1.5 秒；后端已做能力 60 秒/状态 10 秒缓存并串行化查询，避免界面每 15 秒刷新时重复启动 PowerShell。打印监控仍强制实时查询。
+- [x] 完成判定：提交后轮询 Windows 队列，队列清空 → `completed`，并推送 WebSocket `print.updated`（2026-11-26 实测）。
+- [x] 脱机/缺纸/卡纸：Windows 后端在提交前预检并返回中文错误；已有单测覆盖，真机脱机/缺纸尚未人为制造。
 - [ ] DPAPI：`app/utils/windows.py` 的加解密已做过本机 roundtrip；**尚未把密钥存储流程接入 Agent 配置**，下一轮再做
 - [ ] 微信：本机尚无真实消息目录；后续登录测试账号，验证自动下载、路径、图片清晰度、`.dat` 样本
 - [ ] DeepSeek：**发起真实搜索/对话前先确认费用与授权**；当前未做 live 调用
@@ -422,7 +425,7 @@ cd backend
 1. **UI 逐项对照原型验收（用户负责视觉）**：重点看侧栏品牌/底部插画、Hero 吉祥物边缘、文件卡图标、参数卡与绿色动作卡在 1440×900 和手机尺寸下的比例。
 2. **定制打印 Agent 打磨**：根据真实使用补充块类型（如需图片/表格更复杂版式）、失败重试与超时提示、来源展示、历史记录；注意每次生成都会产生 LLM/Search API 费用。
 3. **图片检测真机校准**：用真实作业照片（倾斜/阴影/桌面背景/双页/HEIC）记录误裁、漏裁、双页误判和低配耗时，调整 `analysis.py` 阈值；回归打印样张。重点保证“误裁率为 0”。
-4. **Windows/SumatraPDF + HP 实机验收**：把 `print.backend` 改为 `windows`，放好 SumatraPDF，验证真实队列、取消、完成判定。
+4. **Windows 打印收尾**：真机出纸与完成判定已验收（2026-11-26）；剩余取消任务（SumatraPDF 无 job id）、多份/纸张回归、脱机与缺纸的人为演练。
 5. 打开 watcher 默认策略（部署时）并做收件箱/微信真实样本验证；处理 `.dat` 样本。
 6. Word COM 与 LibreOffice portable 各转真实作业，做版式对比；确认 Word 转换耗时和失败提示。
 7. 接入 PIN 配对与设备令牌；给 `/docs`、静态接口加访问策略。
