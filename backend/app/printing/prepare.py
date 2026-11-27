@@ -150,7 +150,7 @@ class PrintPipeline:
             raise PrintPrepareError("没有可以打印的内容。")
 
         output = work_dir / "print.pdf"
-        page_count = self._merge(
+        page_count = merge_pdfs(
             parts,
             output,
             options.page_range,
@@ -207,52 +207,53 @@ class PrintPipeline:
                 f"“{record.display_name}”转换失败：{exc}"
             ) from exc
 
-    # ---------- 合并 ----------
+# ---------- 合并 ----------
 
-    @staticmethod
-    def _merge(
-        parts: list[Path],
-        output: Path,
-        page_range: str | None,
-        *,
-        orientation: Orientation = Orientation.PORTRAIT,
-        reverse_order: bool = False,
-    ) -> int:
-        try:
-            import pymupdf
-        except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确提示
-            raise PrintPrepareError("缺少 PyMuPDF，无法合成打印文件。") from exc
 
-        merged = pymupdf.open()
-        try:
-            for part in parts:
-                with pymupdf.open(part) as document:
-                    if document.needs_pass:
-                        raise PrintPrepareError(
-                            "有 PDF 需要密码，暂时不能打印；请另存为无密码 PDF。"
-                        )
-                    merged.insert_pdf(document)
-            pages = (
-                parse_page_range(page_range, merged.page_count)
-                if page_range
-                else list(range(merged.page_count))
-            )
-            if reverse_order:
-                pages.reverse()
-            if page_range or reverse_order:
-                merged.select(pages)
-            if orientation is Orientation.LANDSCAPE:
-                for page in merged:
-                    if page.rect.width < page.rect.height:
-                        page.set_rotation((page.rotation + 90) % 360)
-            if merged.page_count <= 0:
-                raise PrintPrepareError("合成后的 PDF 没有页面。")
-            output.parent.mkdir(parents=True, exist_ok=True)
-            merged.save(output, garbage=3, deflate=True)
-            return merged.page_count
-        except PrintPrepareError:
-            raise
-        except Exception as exc:
-            raise PrintPrepareError(f"合成打印文件失败：{exc}") from exc
-        finally:
-            merged.close()
+def merge_pdfs(
+    parts: Sequence[Path],
+    output: Path,
+    page_range: str | None,
+    *,
+    orientation: Orientation = Orientation.PORTRAIT,
+    reverse_order: bool = False,
+) -> int:
+    """合并若干 PDF，并按 ``page_range``/倒序筛选；返回结果页数。"""
+    try:
+        import pymupdf
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时给出明确提示
+        raise PrintPrepareError("缺少 PyMuPDF，无法合成打印文件。") from exc
+
+    merged = pymupdf.open()
+    try:
+        for part in parts:
+            with pymupdf.open(part) as document:
+                if document.needs_pass:
+                    raise PrintPrepareError(
+                        "有 PDF 需要密码，暂时不能打印；请另存为无密码 PDF。"
+                    )
+                merged.insert_pdf(document)
+        pages = (
+            parse_page_range(page_range, merged.page_count)
+            if page_range
+            else list(range(merged.page_count))
+        )
+        if reverse_order:
+            pages.reverse()
+        if page_range or reverse_order:
+            merged.select(pages)
+        if orientation is Orientation.LANDSCAPE:
+            for page in merged:
+                if page.rect.width < page.rect.height:
+                    page.set_rotation((page.rotation + 90) % 360)
+        if merged.page_count <= 0:
+            raise PrintPrepareError("合成后的 PDF 没有页面。")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        merged.save(output, garbage=3, deflate=True)
+        return merged.page_count
+    except PrintPrepareError:
+        raise
+    except Exception as exc:
+        raise PrintPrepareError(f"合成打印文件失败：{exc}") from exc
+    finally:
+        merged.close()

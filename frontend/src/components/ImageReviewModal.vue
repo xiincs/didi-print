@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { FileItem, ImageReport } from '../types';
 import { api } from '../api/client';
 import ImageCornersModal from './ImageCornersModal.vue';
+import ImageZoomModal from './ImageZoomModal.vue';
 import LoadingSpinner from './LoadingSpinner.vue';
 
 const props = defineProps<{
@@ -23,6 +24,8 @@ const rerunning = ref<string | null>(null);
 const error = ref('');
 const changed = ref(false);
 const cornerFile = ref<FileItem | null>(null);
+const zoomFile = ref<FileItem | null>(null);
+const zoomPage = ref(1);
 let requestSeq = 0;
 
 const images = computed(() => props.files.filter((file) => file.kind === 'image'));
@@ -33,6 +36,39 @@ const attentionCount = computed(
 const analyzedCount = computed(
   () => images.value.filter((file) => reports.value[file.id]?.analyzed).length,
 );
+// Agent 拆页后按页预览：拆成几页就展示几页，否则只展示第 1 页。
+const previewPagesByFile = computed(() => {
+  const pages: Record<string, number[]> = {};
+  for (const file of images.value) {
+    const report = reports.value[file.id];
+    const count = report?.analyzed ? Math.max(1, report.page_count || 1) : 1;
+    pages[file.id] = Array.from({ length: count }, (_, index) => index + 1);
+  }
+  return pages;
+});
+
+// 放大查看当前卡片的所有页，可自由缩放和拖拽。
+const zoomImages = computed(() => {
+  const file = zoomFile.value;
+  if (!file) {
+    return [];
+  }
+  const report = reports.value[file.id];
+  const pages = previewPagesByFile.value[file.id] ?? [1];
+  return pages.map((page) => ({
+    src: previewUrl(file, report, page, 1400),
+    label: pages.length > 1 ? `第 ${page} 页` : file.name,
+  }));
+});
+
+const zoomInitial = computed(() => {
+  const file = zoomFile.value;
+  if (!file) {
+    return 0;
+  }
+  const pages = previewPagesByFile.value[file.id] ?? [1];
+  return Math.max(0, pages.indexOf(zoomPage.value));
+});
 
 function locksBody(): boolean {
   return props.lockBody !== false;
@@ -67,7 +103,7 @@ watch(
       )
       .join('|'),
   () => {
-    if (props.open && !saving.value && !cornerFile.value) {
+    if (props.open && !saving.value && !cornerFile.value && !zoomFile.value) {
       void load();
     }
   },
@@ -222,6 +258,18 @@ function openCorners(file: FileItem): void {
   cornerFile.value = file;
 }
 
+function openZoom(file: FileItem, page: number): void {
+  if (failedPreviews.value[file.id]) {
+    return;
+  }
+  zoomPage.value = page;
+  zoomFile.value = file;
+}
+
+function closeZoom(): void {
+  zoomFile.value = null;
+}
+
 async function onCornersSaved(): Promise<void> {
   await load();
   changed.value = true;
@@ -253,14 +301,19 @@ async function setAll(mode: 'auto' | 'original'): Promise<void> {
   }
 }
 
-function previewUrl(file: FileItem, report?: ImageReport): string {
+function previewUrl(
+  file: FileItem,
+  report?: ImageReport,
+  page = 1,
+  width = 520,
+): string {
   if (!report?.analyzed) {
     return file.thumbnail_url;
   }
   return api.filePageUrl(
     file.id,
-    1,
-    520,
+    page,
+    width,
     report.mode === 'original' ? 'original' : 'processed',
     report.revision,
   );
@@ -384,13 +437,38 @@ function markFailed(fileId: string): void {
             <div v-else class="review-grid">
               <article v-for="(file, index) in images" :key="file.id" class="review-card">
                 <div class="thumb">
-                  <img
+                  <div
                     v-if="!failedPreviews[file.id]"
-                    :src="previewUrl(file, reports[file.id])"
-                    :alt="file.name"
-                    loading="lazy"
-                    @error="markFailed(file.id)"
-                  />
+                    class="page-strip"
+                    :class="{ multi: previewPagesByFile[file.id].length > 1 }"
+                  >
+                    <button
+                      v-for="page in previewPagesByFile[file.id]"
+                      :key="page"
+                      type="button"
+                      class="page-cell"
+                      title="点击放大查看（可缩放拖拽）"
+                      :aria-label="`放大查看 ${file.name} 第 ${page} 页`"
+                      @click="openZoom(file, page)"
+                    >
+                      <img
+                        :src="previewUrl(file, reports[file.id], page)"
+                        :alt="
+                          previewPagesByFile[file.id].length > 1
+                            ? `${file.name} 第 ${page} 页`
+                            : file.name
+                        "
+                        loading="lazy"
+                        @error="markFailed(file.id)"
+                      />
+                      <span
+                        v-if="previewPagesByFile[file.id].length > 1"
+                        class="page-no"
+                      >
+                        第 {{ page }} 页
+                      </span>
+                    </button>
+                  </div>
                   <div v-else class="thumb-fallback">预览暂时打不开</div>
                   <span class="order">{{ index + 1 }}</span>
                   <span
@@ -523,6 +601,14 @@ function markFailed(fileId: string): void {
     :report="cornerFile ? reports[cornerFile.id] ?? null : null"
     @close="closeCorners"
     @saved="onCornersSaved"
+  />
+
+  <ImageZoomModal
+    :open="zoomFile !== null"
+    :title="zoomFile?.name ?? ''"
+    :images="zoomImages"
+    :initial="zoomInitial"
+    @close="closeZoom"
   />
 </template>
 
@@ -686,7 +772,41 @@ function markFailed(fileId: string): void {
   overflow: hidden;
 }
 
-.thumb img {
+.page-strip {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px;
+}
+
+/* 拆页后每页各占一格：2 页并排，3~4 页排成两列。 */
+.page-strip.multi {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.page-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.page-cell img {
   display: block;
   width: auto;
   height: auto;
@@ -694,6 +814,25 @@ function markFailed(fileId: string): void {
   max-height: 100%;
   object-fit: contain;
   background: #f8fbff;
+}
+
+.page-cell:hover img {
+  box-shadow: 0 2px 10px rgba(25, 70, 130, 0.22);
+}
+
+.page-strip.multi .page-cell img {
+  max-height: calc(100% - 18px);
+}
+
+.page-no {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(16, 42, 72, 0.62);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.7;
+  white-space: nowrap;
 }
 
 .thumb-fallback {

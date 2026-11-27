@@ -9,6 +9,9 @@ import LoadingSpinner from './LoadingSpinner.vue';
 const props = defineProps<{
   open: boolean;
   file?: FileItem | null;
+  // 定制打印等没有入库文件时，用预览稿 id 读取页数和缩略图。
+  renderId?: string | null;
+  title?: string;
 }>();
 
 const pageRange = defineModel<string | null>({ required: true });
@@ -127,7 +130,8 @@ async function initialize(): Promise<void> {
     void resetGridScrollOnce();
   }
 
-  if (!props.file) {
+  const renderId = props.renderId?.trim();
+  if (!props.file && !renderId) {
     countLoading.value = false;
     return;
   }
@@ -135,7 +139,9 @@ async function initialize(): Promise<void> {
   countLoading.value = true;
   startSlowLoadingTimer();
   try {
-    const info = await api.filePages(props.file.id);
+    const info = props.file
+      ? await api.filePages(props.file.id)
+      : await api.contentRenderPages(renderId as string);
     if (seq !== requestSeq) {
       return;
     }
@@ -275,23 +281,29 @@ const loadingHint = computed(() => {
   return '正在读取页数和页面缩略图…';
 });
 
+const sourceName = computed(
+  () => props.file?.name || props.title || '当前文档',
+);
+
 const subtitle = computed(() => {
-  if (!props.file) {
+  if (!props.file && !props.renderId) {
     return '还没有选择文件，可以先输入页码。';
   }
   if (pageCount.value > 0) {
-    return `${props.file.name} · 共 ${pageCount.value} 页`;
+    return `${sourceName.value} · 共 ${pageCount.value} 页`;
   }
   if (countLoading.value) {
-    return `${props.file.name} · 正在读取页数…`;
+    return `${sourceName.value} · 正在读取页数…`;
   }
-  return `${props.file.name} · 暂时读不到页数`;
+  return `${sourceName.value} · 暂时读不到页数`;
 });
 
 function pageThumbUrl(page: number): string {
-  return props.file
-    ? api.filePageUrl(props.file.id, page, THUMB_WIDTH)
-    : '';
+  if (props.file) {
+    return api.filePageUrl(props.file.id, page, THUMB_WIDTH);
+  }
+  const renderId = props.renderId?.trim();
+  return renderId ? api.contentRenderPageUrl(renderId, page, THUMB_WIDTH) : '';
 }
 
 function markLoaded(page: number): void {
@@ -353,7 +365,7 @@ watch(
 );
 
 watch(
-  () => props.file?.id,
+  () => [props.file?.id, props.renderId] as const,
   () => {
     if (props.open) {
       void initialize();
@@ -379,7 +391,7 @@ onBeforeUnmount(() => {
           <header class="modal-head">
             <div class="head-copy">
               <h2>选择打印页码</h2>
-              <p :title="file?.name">{{ subtitle }}</p>
+              <p :title="file?.name || title">{{ subtitle }}</p>
             </div>
             <button type="button" class="icon-button" aria-label="关闭" @click="emit('close')">
               ×

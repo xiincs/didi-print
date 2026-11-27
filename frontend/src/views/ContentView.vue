@@ -2,9 +2,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
+import PagePickerModal from '../components/PagePickerModal.vue';
 import { api } from '../api/client';
 import { useAppStore } from '../stores/app';
 import type { CustomChatResult, CustomDocument, PrintOptions } from '../types';
+import { parsePageRange } from '../utils/pageRange';
 
 interface ChatLine {
   role: 'user' | 'assistant';
@@ -65,6 +67,43 @@ const printOptions = ref<PrintOptions>({
 const printing = ref(false);
 const printMessage = ref('');
 const printError = ref('');
+const pagePickerOpen = ref(false);
+
+const pageRange = computed<string | null>({
+  get: () => printOptions.value.page_range ?? null,
+  set: (value) => {
+    printOptions.value = {
+      ...printOptions.value,
+      page_range: value?.trim() ? value.trim() : null,
+    };
+  },
+});
+
+const reverseOrder = computed<boolean>({
+  get: () => Boolean(printOptions.value.reverse_order),
+  set: (value) => {
+    printOptions.value = { ...printOptions.value, reverse_order: value };
+  },
+});
+
+const hasPageRange = computed(() => Boolean(printOptions.value.page_range?.trim()));
+
+const pageSelectionLabel = computed(() => {
+  if (!hasPageRange.value) {
+    return '点击选择页码';
+  }
+  const parsed = parsePageRange(printOptions.value.page_range ?? '', null);
+  return parsed.error || !parsed.pages.length
+    ? '已设置页码'
+    : `已选 ${parsed.pages.length} 页`;
+});
+
+const pageSelectionTitle = computed(() => {
+  const base = hasPageRange.value
+    ? printOptions.value.page_range ?? ''
+    : '默认打印全部页';
+  return reverseOrder.value ? `${base}（倒序打印）` : base;
+});
 
 const previewSrc = computed(() =>
   renderId.value ? `${previewUrl.value}?v=${renderId.value}` : '',
@@ -114,6 +153,9 @@ async function send(text?: string): Promise<void> {
       ...printOptions.value,
       paper: result.document.paper,
       orientation: result.document.orientation,
+      // 新文档页数会变，旧的页码选择不再适用。
+      page_range: null,
+      reverse_order: false,
     };
     if (result.wechat_text) {
       wechatText.value = result.wechat_text;
@@ -147,6 +189,12 @@ function restart(): void {
   showWechatTextBody.value = false;
   wechatError.value = '';
   showWechatConfirm.value = false;
+  pagePickerOpen.value = false;
+  printOptions.value = {
+    ...printOptions.value,
+    page_range: null,
+    reverse_order: false,
+  };
 }
 
 function openWechatConfirm(): void {
@@ -192,6 +240,8 @@ async function captureWechat(): Promise<void> {
       ...printOptions.value,
       paper: result.document.paper,
       orientation: result.document.orientation,
+      page_range: null,
+      reverse_order: false,
     };
     wechatText.value = result.text;
     wechatCharCount.value = result.char_count;
@@ -461,6 +511,26 @@ async function printIt(): Promise<void> {
             </select>
           </label>
 
+          <div class="field">
+            <span>页码选择</span>
+            <button
+              type="button"
+              class="page-picker-button"
+              :title="pageSelectionTitle"
+              :disabled="!renderId || generating"
+              @click="pagePickerOpen = true"
+            >
+              <AppIcon name="pages" :size="15" />
+              <span class="page-picker-text">{{ pageSelectionLabel }}</span>
+              <span
+                class="page-picker-badge"
+                :class="{ muted: hasPageRange && !reverseOrder }"
+              >
+                {{ reverseOrder ? '倒序' : hasPageRange ? '修改' : '全部' }}
+              </span>
+            </button>
+          </div>
+
           <button type="button" class="print-button" :disabled="!canPrint" @click="printIt">
             <LoadingSpinner v-if="printing" :size="18" label="正在提交打印" />
             <AppIcon v-else name="printer" :size="20" />
@@ -528,6 +598,15 @@ async function printIt(): Promise<void> {
         </div>
       </div>
     </Teleport>
+
+    <PagePickerModal
+      v-model="pageRange"
+      v-model:reverse="reverseOrder"
+      :open="pagePickerOpen"
+      :render-id="renderId"
+      :title="document?.title"
+      @close="pagePickerOpen = false"
+    />
   </div>
 </template>
 
@@ -1189,6 +1268,61 @@ async function printIt(): Promise<void> {
 .field select:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.page-picker-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  min-width: 168px;
+  max-width: 230px;
+  padding: 0 10px;
+  border: 1.5px solid #e0ebf7;
+  border-radius: 7px;
+  background: #fbfdff;
+  color: #1d3853;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.page-picker-button:hover:not(:disabled) {
+  border-color: #9fc8fb;
+  background: #f5faff;
+}
+
+.page-picker-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.page-picker-button > svg {
+  flex: none;
+  color: #2f7cf6;
+}
+
+.page-picker-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-picker-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #eef5ff;
+  color: #2f7cf6;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.page-picker-badge.muted {
+  background: #f2f6fb;
+  color: #7f97b0;
 }
 
 .stepper {

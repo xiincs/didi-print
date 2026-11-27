@@ -326,6 +326,7 @@ onBeforeUnmount(() => {
 .image-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  align-items: start;
   gap: 10px;
   overflow-y: auto;
   padding: 4px;
@@ -334,13 +335,13 @@ onBeforeUnmount(() => {
 
 .tile {
   position: relative;
-  aspect-ratio: 3 / 4;
   border: 2px solid transparent;
   border-radius: 9px;
   padding: 0;
   overflow: hidden;
   background: #eef5ff;
   cursor: pointer;
+  line-height: 0;
 }
 
 .tile.selected {
@@ -348,10 +349,11 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px rgba(47, 124, 246, 0.16);
 }
 
+/* 图片集按照片原比例展示，不裁切。 */
 .tile img {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  height: auto;
+  object-fit: contain;
   display: block;
 }
 

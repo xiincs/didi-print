@@ -183,6 +183,19 @@ export const api = {
     return `/api/files/${fileId}/pages/${page}${query}`;
   },
 
+  async contentRenderPages(renderId: string): Promise<FilePages> {
+    return request<FilePages>(`/api/content/renders/${renderId}/pages`);
+  },
+
+  contentRenderPageUrl(renderId: string, page: number, width?: number): string {
+    const params = new URLSearchParams();
+    if (width) {
+      params.set('width', String(width));
+    }
+    const query = params.size ? `?${params.toString()}` : '';
+    return `/api/content/renders/${renderId}/pages/${page}${query}`;
+  },
+
   async imageReport(fileId: string): Promise<ImageReport> {
     return request<ImageReport>(`/api/files/${fileId}/image-report`);
   },

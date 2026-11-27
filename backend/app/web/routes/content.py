@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import logging
+import os
 import re
 import time
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from app.content.custom import CustomContentError
@@ -18,7 +21,10 @@ from app.content.search import SearchUnavailable
 from app.content.studio import ContentError
 from app.desktop.trace import WechatTrace
 from app.desktop.wechat_text import WechatTextError
+from app.docpipe.pdf import PdfAnalysisError
+from app.printing.prepare import PrintPrepareError, merge_pdfs
 from app.renderer.edge_pdf import RenderError
+from app.renderer.preview import PreviewError, make_thumbnail
 from app.runtime import AppRuntime
 from app.web.deps import RuntimeDep
 from app.web.schemas import (
@@ -30,6 +36,7 @@ from app.web.schemas import (
     CustomChatOut,
     CustomChatRequest,
     CustomRenderRequest,
+    FilePagesOut,
     PrintJobOut,
     WechatTextCaptureOut,
 )
@@ -317,12 +324,99 @@ def preview_pdf(render_id: str, runtime: RuntimeDep) -> FileResponse:
     )
 
 
+def _render_page_count(runtime: RuntimeDep, source: Path) -> int:
+    try:
+        info = runtime.doc_pipeline.analyze(source)
+    except PdfAnalysisError as exc:
+        raise HTTPException(status_code=422, detail=f"预览文件打不开：{exc}") from exc
+    if info.page_count <= 0:
+        raise HTTPException(status_code=422, detail="预览文件没有可打印的页面。")
+    return info.page_count
+
+
+@router.get("/renders/{render_id}/pages", response_model=FilePagesOut)
+def render_pages(render_id: str, runtime: RuntimeDep) -> FilePagesOut:
+    """返回预览稿的页数，供定制打印的页码选择使用。"""
+    source = _render_path(runtime, render_id)
+    return FilePagesOut(page_count=_render_page_count(runtime, source), kind="pdf")
+
+
+@router.get("/renders/{render_id}/pages/{page}")
+def render_page_image(
+    render_id: str,
+    page: int,
+    runtime: RuntimeDep,
+    width: int = Query(default=1400, ge=120, le=2000),
+) -> FileResponse:
+    """把预览稿的某一页渲染成缩略图。"""
+    source = _render_path(runtime, render_id)
+    if page < 1:
+        raise HTTPException(status_code=404, detail="页码从 1 开始。")
+    page_count = _render_page_count(runtime, source)
+    if page > page_count:
+        raise HTTPException(status_code=404, detail=f"这份预览只有 {page_count} 页。")
+
+    suffix = "" if width == 1400 else f"_w{width}"
+    cache = (
+        runtime.settings.preview_path
+        / "content"
+        / f"{render_id}_p{page}{suffix}.png"
+    )
+    if not (cache.is_file() and cache.stat().st_size > 0):
+        try:
+            make_thumbnail(source, cache, page_index=page - 1, max_width=width)
+        except PreviewError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return FileResponse(
+        cache,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+def _selected_render_pdf(
+    runtime: RuntimeDep,
+    render_id: str,
+    source: Path,
+    page_range: str | None,
+    reverse_order: bool,
+) -> Path:
+    """按页码选择生成打印用 PDF；没有选页码时直接用预览稿。"""
+    if not page_range and not reverse_order:
+        return source
+
+    key = hashlib.sha256(
+        f"{page_range or ''}|{int(reverse_order)}".encode()
+    ).hexdigest()[:12]
+    target = (
+        runtime.settings.cache_path
+        / "content"
+        / "print"
+        / f"{render_id}_{key}.pdf"
+    )
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    temp = target.with_name(f"{target.stem}.{uuid.uuid4().hex}.pdf")
+    try:
+        merge_pdfs(
+            [source], temp, page_range, reverse_order=reverse_order
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(temp, target)
+    except PrintPrepareError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
+
+
 @router.post("/renders/{render_id}/print", response_model=PrintJobOut)
 async def print_render(
     render_id: str, payload: ContentPrintRequest, runtime: RuntimeDep
 ) -> PrintJobOut:
     """打印已经预览过的注音 PDF；用户在页面上点击打印即视为确认。"""
-    path = _render_path(runtime, render_id)
+    source = _render_path(runtime, render_id)
 
     if payload.idempotency_key:
         existing = runtime.print_service.find_by_idempotency_key(
@@ -331,6 +425,14 @@ async def print_render(
         if existing is not None:
             return PrintJobOut.from_record(existing)
 
+    path = await asyncio.to_thread(
+        _selected_render_pdf,
+        runtime,
+        render_id,
+        source,
+        payload.options.page_range,
+        payload.options.reverse_order,
+    )
     job = await runtime.print_service.submit(
         path, [], payload.options, idempotency_key=payload.idempotency_key
     )
