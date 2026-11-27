@@ -10,6 +10,7 @@ from pathlib import Path
 
 from app.config import Settings
 from app.docpipe.base import ConverterError, ConverterUnavailable
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ class LibreOfficeConverter:
                 str(source),
             ]
             try:
-                completed = subprocess.run(
+                completed = spawn.run(
                     args,
                     capture_output=True,
                     text=True,
@@ -81,10 +82,21 @@ class LibreOfficeConverter:
             except OSError as exc:
                 raise ConverterError(f"无法启动 LibreOffice：{exc}") from exc
 
+        stdout = (completed.stdout or "").strip()
+        stderr = (completed.stderr or "").strip()
+        if completed.returncode != 0:
+            logger.warning(
+                "LibreOffice 返回码 %s stdout=%r stderr=%r",
+                completed.returncode,
+                stdout[:500],
+                stderr[:500],
+            )
         destination = output_dir / f"{source.stem}.pdf"
         if not destination.is_file():
-            detail = (completed.stderr or completed.stdout or "").strip()[:300]
-            raise ConverterError(f"文档转换失败，没有生成 PDF。{detail}")
+            detail = (stderr or stdout)[:300]
+            raise ConverterError(
+                f"文档转换失败，没有生成 PDF（退出码 {completed.returncode}）。{detail}"
+            )
         if completed.returncode != 0:
             logger.warning("LibreOffice 返回码 %s，但已生成 PDF", completed.returncode)
         return destination

@@ -264,6 +264,18 @@ class CustomChatOut(BaseModel):
     render_id: str
     preview_url: str
     warnings: list[str] = Field(default_factory=list)
+    # 通过聊天触发“获取文件传输助手内容”时，返回本次读取的原文。
+    wechat_text: str | None = None
+    wechat_char_count: int | None = None
+
+
+class WechatTextCaptureOut(BaseModel):
+    text: str
+    char_count: int
+    document: CustomDocument
+    render_id: str
+    preview_url: str
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CustomPromptIn(BaseModel):

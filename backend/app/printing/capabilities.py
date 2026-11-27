@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from app.printing.base import PrinterCapabilities, PrinterState, PrinterStatus
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ def _run_resolve() -> str:
     if os.name != "nt":
         return ""
     try:
-        completed = subprocess.run(
+        completed = spawn.run(
             [
                 "powershell.exe",
                 "-NoProfile",
@@ -155,7 +156,7 @@ def _query(printer_name: str = "") -> dict | None:
     env = dict(os.environ)
     env["DIDI_PRINTER_NAME"] = target
     try:
-        completed = subprocess.run(
+        completed = spawn.run(
             [
                 "powershell.exe",
                 "-NoProfile",

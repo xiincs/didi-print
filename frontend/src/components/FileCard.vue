@@ -6,7 +6,7 @@ import AppIcon from './AppIcon.vue';
 import pdfIcon from '../assets/proto/icon_pdf.png';
 import wordIcon from '../assets/proto/icon_word.png';
 
-const props = defineProps<{ file: FileItem; selected?: boolean }>();
+const props = defineProps<{ file: FileItem; selected?: boolean; latest?: boolean }>();
 const emit = defineEmits<{ select: [fileId: string] }>();
 const imageFailed = ref(false);
 
@@ -44,12 +44,14 @@ const sizeText = computed(() => {
     :class="{ selected: props.selected }"
     @click="emit('select', props.file.id)"
   >
+    <span v-if="props.latest" class="latest-mark">最新</span>
     <span v-if="props.selected" class="selected-mark">
       <AppIcon name="check" :size="14" />
     </span>
     <span
       v-if="props.file.kind === 'image' && props.file.image?.needs_attention"
       class="attention-mark"
+      :class="{ 'below-latest': props.latest }"
       title="这张图片建议看看"
     >
       !
@@ -119,6 +121,22 @@ const sizeText = computed(() => {
   background: #2f7cf6;
 }
 
+.latest-mark {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 3;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #fff;
+  background: #2f7cf6;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  box-shadow: 0 1px 4px rgba(30, 90, 180, 0.3);
+}
+
 .attention-mark {
   position: absolute;
   top: 7px;
@@ -134,6 +152,10 @@ const sizeText = computed(() => {
   font-size: 12px;
   font-weight: 700;
   box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
+}
+
+.attention-mark.below-latest {
+  top: 32px;
 }
 
 .thumb {

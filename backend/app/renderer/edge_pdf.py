@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from app.config import Settings
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ def render_html_to_pdf(
             html_path.as_uri(),
         ]
         try:
-            completed = subprocess.run(
+            completed = spawn.run(
                 args,
                 capture_output=True,
                 text=True,

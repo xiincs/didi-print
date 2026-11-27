@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "didi-print-backend"
-version = "0.1.4"
+version = "0.1.6"
 description = "滴滴打印：家庭打印助手本地后端（FastAPI + PydanticAI）"
 readme = "README.md"
 requires-python = ">=3.13"

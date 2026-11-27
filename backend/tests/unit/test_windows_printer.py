@@ -178,7 +178,7 @@ def test_submit_uses_auto_detected_printer(settings, monkeypatch, tmp_path: Path
         captured["args"] = [str(item) for item in args]
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(windows_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(windows_module.spawn, "run", fake_run)
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.7\n")
 

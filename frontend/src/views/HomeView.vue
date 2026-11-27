@@ -507,10 +507,11 @@ async function printCollection(ids: string[]): Promise<void> {
           <p>正在读取文件…</p>
         </div>
         <div v-else-if="gridEntries.length" class="file-grid">
-          <template v-for="entry in gridEntries" :key="entry.key">
+          <template v-for="(entry, index) in gridEntries" :key="entry.key">
             <ImageCollectionCard v-if="entry.type === 'collection'" :images="entry.images"
-              @open="openCollection(entry.images)" />
-            <FileCard v-else :file="entry.file" :selected="entry.file.id === selected?.id" @select="store.selectFile" />
+              :latest="index === 0" @open="openCollection(entry.images)" />
+            <FileCard v-else :file="entry.file" :selected="entry.file.id === selected?.id" :latest="index === 0"
+              @select="store.selectFile" />
           </template>
         </div>
         <div v-else class="empty-state">

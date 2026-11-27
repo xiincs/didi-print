@@ -18,20 +18,39 @@ const examples = [
   '20 道 100 以内加减法',
   '打印一张田字格',
   '把这段文字加上拼音：春天来了',
-  '打印一张课程表',
-  '打印一张请假条',
 ];
 
 const messages = ref<ChatLine[]>([]);
 const input = ref('');
+const inputEl = ref<HTMLTextAreaElement | null>(null);
 const generating = ref(false);
 const error = ref('');
 const chatLog = ref<HTMLElement | null>(null);
+const maxInputLength = 2000;
 
 const document = ref<CustomDocument | null>(null);
 const renderId = ref('');
 const previewUrl = ref('');
 const warnings = ref<string[]>([]);
+
+// 文件传输助手纯文本：只允许电脑本机页面触发桌面自动化。
+const showWechatConfirm = ref(false);
+const capturingWechat = ref(false);
+const wechatError = ref('');
+const wechatText = ref('');
+const wechatCharCount = ref(0);
+const showWechatTextBody = ref(false);
+
+const canReadWechat = computed(() => {
+  const host = window.location.hostname;
+  return (
+    Boolean(window.didiDesktop) || host === '127.0.0.1' || host === 'localhost'
+  );
+});
+const wechatSnippet = computed(() => {
+  const text = wechatText.value;
+  return text.length <= 180 ? text : `${text.slice(0, 180)}…`;
+});
 
 const printOptions = ref<PrintOptions>({
   paper: 'A4',
@@ -49,7 +68,11 @@ const previewSrc = computed(() =>
   renderId.value ? `${previewUrl.value}?v=${renderId.value}` : '',
 );
 const canPrint = computed(
-  () => Boolean(renderId.value) && !generating.value && !printing.value,
+  () =>
+    Boolean(renderId.value) &&
+    !generating.value &&
+    !printing.value &&
+    !capturingWechat.value,
 );
 
 onMounted(() => {
@@ -90,6 +113,11 @@ async function send(text?: string): Promise<void> {
       paper: result.document.paper,
       orientation: result.document.orientation,
     };
+    if (result.wechat_text) {
+      wechatText.value = result.wechat_text;
+      wechatCharCount.value = result.wechat_char_count ?? result.wechat_text.length;
+      showWechatTextBody.value = false;
+    }
     messages.value.push({
       role: 'assistant',
       content: result.reply || '已更新文档，请在右侧预览。',
@@ -112,6 +140,63 @@ function restart(): void {
   printMessage.value = '';
   printError.value = '';
   input.value = '';
+  wechatText.value = '';
+  wechatCharCount.value = 0;
+  showWechatTextBody.value = false;
+  wechatError.value = '';
+  showWechatConfirm.value = false;
+}
+
+function openWechatConfirm(): void {
+  if (generating.value || capturingWechat.value) {
+    return;
+  }
+  wechatError.value = '';
+  showWechatConfirm.value = true;
+}
+
+function closeWechatConfirm(): void {
+  if (capturingWechat.value) {
+    return;
+  }
+  showWechatConfirm.value = false;
+  wechatError.value = '';
+}
+
+async function captureWechat(): Promise<void> {
+  if (capturingWechat.value) {
+    return;
+  }
+  capturingWechat.value = true;
+  wechatError.value = '';
+  error.value = '';
+  printMessage.value = '';
+  printError.value = '';
+  try {
+    const result = await api.captureWechatText();
+    document.value = result.document;
+    renderId.value = result.render_id;
+    previewUrl.value = result.preview_url;
+    warnings.value = result.warnings;
+    printOptions.value = {
+      ...printOptions.value,
+      paper: result.document.paper,
+      orientation: result.document.orientation,
+    };
+    wechatText.value = result.text;
+    wechatCharCount.value = result.char_count;
+    showWechatTextBody.value = false;
+    messages.value.push({
+      role: 'assistant',
+      content: `已读取文件传输助手最后一条（${result.char_count} 字），请预览；满意后点“打印这份”。`,
+    });
+    showWechatConfirm.value = false;
+    await scrollToBottom();
+  } catch (value) {
+    wechatError.value = describeError(value);
+  } finally {
+    capturingWechat.value = false;
+  }
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -119,6 +204,58 @@ function onKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     void send();
   }
+}
+
+async function readClipboardText(): Promise<string> {
+  if (window.didiDesktop?.readClipboardText) {
+    return window.didiDesktop.readClipboardText();
+  }
+  return navigator.clipboard.readText();
+}
+
+function insertInputText(text: string): void {
+  const el = inputEl.value;
+  const current = input.value;
+  const start = el?.selectionStart ?? current.length;
+  const end = el?.selectionEnd ?? current.length;
+  const merged = current.slice(0, start) + text + current.slice(end);
+  input.value = merged.slice(0, maxInputLength);
+  if (merged.length > maxInputLength) {
+    error.value = `内容较长，只保留了前 ${maxInputLength} 个字。`;
+  }
+  void nextTick(() => {
+    if (el) {
+      el.focus();
+      const cursor = Math.min(start + text.length, input.value.length);
+      el.setSelectionRange(cursor, cursor);
+    }
+  });
+}
+
+async function pasteToInput(): Promise<void> {
+  if (generating.value) {
+    return;
+  }
+  error.value = '';
+  try {
+    const text = await readClipboardText();
+    if (!text.trim()) {
+      error.value = '剪贴板里没有文字，请先复制要打印的内容。';
+      return;
+    }
+    insertInputText(text);
+  } catch (value) {
+    error.value = `读取剪贴板失败：${describeError(value)}`;
+  }
+}
+
+function clearInput(): void {
+  if (generating.value) {
+    return;
+  }
+  input.value = '';
+  error.value = '';
+  inputEl.value?.focus();
 }
 
 function changeCopies(delta: number): void {
@@ -170,15 +307,42 @@ async function printIt(): Promise<void> {
             <span class="step">1</span>
             <h2>描述内容</h2>
           </div>
-          <button type="button" class="ghost-button" :disabled="generating" @click="restart">
-            重新开始
-          </button>
+          <div class="panel-head-actions">
+            <button
+              v-if="canReadWechat"
+              type="button"
+              class="wechat-button"
+              :disabled="generating || capturingWechat"
+              @click="openWechatConfirm"
+            >
+              <AppIcon name="file" :size="15" />
+              获取文件传输助手内容
+            </button>
+            <button type="button" class="ghost-button" :disabled="generating" @click="restart">
+              重新开始
+            </button>
+          </div>
         </header>
 
         <div ref="chatLog" class="chat-log">
           <div v-if="!messages.length" class="welcome">
             <AppIcon name="bulb" :size="38" />
             <p>古诗、口算题、田字格、单词表、课程表、请假条……都可以直接说。</p>
+            <button
+              v-if="canReadWechat"
+              type="button"
+              class="wechat-cta"
+              :disabled="generating || capturingWechat"
+              @click="openWechatConfirm"
+            >
+              <span class="wechat-cta-icon">
+                <AppIcon name="file" :size="18" />
+              </span>
+              <span class="wechat-cta-text">
+                <strong>获取文件传输助手内容</strong>
+                <small>老师只发文字时：先在手机微信转发到“文件传输助手”</small>
+              </span>
+            </button>
             <div class="examples">
               <button v-for="example in examples" :key="example" type="button" class="example-chip"
                 @click="send(example)">
@@ -207,13 +371,42 @@ async function printIt(): Promise<void> {
 
         <p v-if="error" class="error">{{ error }}</p>
 
+        <section v-if="wechatText" class="wechat-source">
+          <header class="wechat-source-head">
+            <div class="wechat-source-title">
+              <AppIcon name="file" :size="15" />
+              <strong>文件传输助手 · 最后一条</strong>
+              <span class="wechat-source-count">{{ wechatCharCount }} 字</span>
+            </div>
+            <button
+              type="button"
+              class="link-button"
+              @click="showWechatTextBody = !showWechatTextBody"
+            >
+              {{ showWechatTextBody ? '收起原文' : '查看原文' }}
+            </button>
+          </header>
+          <p v-if="!showWechatTextBody" class="wechat-source-snippet">{{ wechatSnippet }}</p>
+          <pre v-else class="wechat-source-body">{{ wechatText }}</pre>
+        </section>
+
         <div class="composer">
-          <textarea v-model="input" rows="2" maxlength="2000" placeholder="说说你想打印什么…"
-            :disabled="generating" @keydown="onKeydown"></textarea>
-          <button type="button" class="send-button" :disabled="generating || !input.trim()" @click="send()">
-            <LoadingSpinner v-if="generating" :size="16" label="正在生成" />
-            {{ generating ? '生成中…' : '发送' }}
-          </button>
+          <textarea ref="inputEl" v-model="input" rows="2" :maxlength="maxInputLength"
+            placeholder="说说你想打印什么…" :disabled="generating" @keydown="onKeydown"></textarea>
+          <div class="composer-actions">
+            <div class="composer-tools">
+              <button type="button" class="tool-button" :disabled="generating" @click="pasteToInput">
+                粘贴
+              </button>
+              <button type="button" class="tool-button" :disabled="generating || !input" @click="clearInput">
+                清空
+              </button>
+            </div>
+            <button type="button" class="send-button" :disabled="generating || !input.trim()" @click="send()">
+              <LoadingSpinner v-if="generating" :size="16" label="正在生成" />
+              {{ generating ? '生成中…' : '发送' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -274,6 +467,47 @@ async function printIt(): Promise<void> {
         <p v-if="printError" class="error">{{ printError }}</p>
       </div>
     </section>
+
+    <Teleport to="body">
+      <div v-if="showWechatConfirm" class="wechat-overlay" @click.self="closeWechatConfirm">
+        <div
+          class="wechat-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wechat-dialog-title"
+        >
+          <h2 id="wechat-dialog-title">从文件传输助手读取文字</h2>
+          <ol>
+            <li>打开电脑微信的「文件传输助手」。</li>
+            <li>确认老师发的文字是最后一条；多条请合并成一条或分次获取。</li>
+            <li>点“开始读取”后约 3–5 秒内不要动鼠标和键盘。</li>
+          </ol>
+          <p class="wechat-dialog-tip">
+            只会复制最后一条消息，不发送、不修改、不删除任何消息。
+          </p>
+          <p v-if="wechatError" class="error">{{ wechatError }}</p>
+          <div class="wechat-dialog-actions">
+            <button
+              type="button"
+              class="ghost-button"
+              :disabled="capturingWechat"
+              @click="closeWechatConfirm"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="wechat-start"
+              :disabled="capturingWechat"
+              @click="captureWechat"
+            >
+              <LoadingSpinner v-if="capturingWechat" :size="16" label="正在读取" />
+              {{ capturingWechat ? '正在读取…（请勿操作）' : '开始读取' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -399,6 +633,242 @@ async function printIt(): Promise<void> {
   cursor: not-allowed;
 }
 
+.panel-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wechat-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px solid #9fc8fb;
+  background: #eef5ff;
+  color: #245f9e;
+  border-radius: 7px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wechat-button:hover:not(:disabled) {
+  background: #e2efff;
+  border-color: #7fb5f8;
+}
+
+.wechat-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wechat-cta {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  max-width: 420px;
+  padding: 11px 14px;
+  border: 1.5px solid #b9d6fb;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f7fbff 0%, #eef5ff 100%);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wechat-cta:hover:not(:disabled) {
+  border-color: #7fb5f8;
+  background: #eaf3ff;
+}
+
+.wechat-cta:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wechat-cta-icon {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #2f7cf6;
+}
+
+.wechat-cta-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wechat-cta-text strong {
+  font-size: 13.5px;
+  color: #1d4f85;
+}
+
+.wechat-cta-text small {
+  font-size: 11.5px;
+  color: #6d8cab;
+  line-height: 1.5;
+}
+
+.wechat-source {
+  border: 1px solid #dbe9f8;
+  border-radius: 9px;
+  background: #fbfdff;
+  padding: 10px 12px;
+}
+
+.wechat-source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wechat-source-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #2f6da5;
+  font-size: 12.5px;
+}
+
+.wechat-source-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wechat-source-count {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #eef5ff;
+  color: #5b7fa6;
+  font-size: 11px;
+}
+
+.link-button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #2f7cf6;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.wechat-source-snippet {
+  margin: 7px 0 0;
+  color: #5d7890;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wechat-source-body {
+  margin: 8px 0 0;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: #f4f9ff;
+  color: #244663;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wechat-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 38, 66, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.wechat-dialog {
+  width: min(520px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  border-radius: 14px;
+  background: #fff;
+  padding: 24px 26px;
+  box-shadow: 0 20px 60px rgba(12, 44, 84, 0.28);
+}
+
+.wechat-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 19px;
+  color: #143253;
+}
+
+.wechat-dialog ol {
+  margin: 0;
+  padding-left: 20px;
+  color: #3d5b75;
+  font-size: 13.5px;
+  line-height: 1.9;
+}
+
+.wechat-dialog-tip {
+  margin: 12px 0 0;
+  color: #7d98b4;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.wechat-dialog .error {
+  margin-top: 10px;
+}
+
+.wechat-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.wechat-start {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 120px;
+  height: 40px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 8px;
+  background: #2f7cf6;
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wechat-start:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .chat-log {
   flex: 1;
   min-height: 0;
@@ -511,6 +981,45 @@ async function printIt(): Promise<void> {
   align-items: flex-end;
 }
 
+.composer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.composer-tools {
+  display: flex;
+  gap: 8px;
+}
+
+.tool-button {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 10px;
+  border: 1.5px solid #b9d6fb;
+  border-radius: 8px;
+  background: #fff;
+  color: #2f7cf6;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tool-button:hover:not(:disabled) {
+  background: #eef5ff;
+  border-color: #9fc8fb;
+}
+
+.tool-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .composer textarea {
   flex: 1;
   min-width: 0;
@@ -533,6 +1042,7 @@ async function printIt(): Promise<void> {
 
 .send-button {
   flex: 0 0 auto;
+  width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -722,6 +1232,15 @@ async function printIt(): Promise<void> {
   .page-head {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .panel-head-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .wechat-cta {
+    max-width: none;
   }
 
   .content-grid {

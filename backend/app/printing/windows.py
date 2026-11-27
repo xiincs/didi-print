@@ -33,6 +33,7 @@ from app.printing.capabilities import (
     query_status,
     resolve_printer_name,
 )
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +171,7 @@ class WindowsPrinter(PrinterBackend):
         args.extend(["-print-settings", _print_settings(options), str(pdf_path)])
 
         try:
-            completed = subprocess.run(
+            completed = spawn.run(
                 args,
                 capture_output=True,
                 text=True,

@@ -43,6 +43,21 @@ class AppSection(_Section):
     log_level: str = "INFO"
 
 
+class DesktopReadSection(_Section):
+    """用户主动点击时，从电脑微信“文件传输助手”复制最后一条纯文本。
+
+    只读动作：激活微信 → 右键最后一条消息 → 点“复制” → 读剪贴板。
+    不发送、不修改、不删除消息，不读微信数据库，也不持续监听。
+    """
+
+    enabled: bool = True
+    # 安全约束固定生效：只接受纯文本、只取最后一条。字段保留用于配置审查。
+    require_pure_text: bool = True
+    last_message_only: bool = True
+    # 单条文字超过这个长度就提示分次获取，不静默截断。
+    max_text_chars: int = Field(default=10000, ge=100, le=50000)
+
+
 class WechatSection(_Section):
     enabled: bool = True
     auto_detect: bool = True
@@ -62,6 +77,7 @@ class WechatSection(_Section):
     ignore_globs: list[str] = Field(
         default_factory=lambda: ["*.tmp", "*.db", "*.db-wal", "*.db-shm", "*.ini", "*.log"]
     )
+    desktop_read: DesktopReadSection = Field(default_factory=DesktopReadSection)
 
     @field_validator("watch_dirs", mode="before")
     @classmethod

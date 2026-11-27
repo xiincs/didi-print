@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from app.content.custom import CustomContentError
 from app.content.models import CustomDocument
 from app.content.search import SearchUnavailable
 from app.content.studio import ContentError
+from app.content.wechat_text import WechatTextBuildError, build_wechat_text_document
+from app.desktop.wechat_text import WechatTextError
 from app.renderer.edge_pdf import RenderError
+from app.runtime import AppRuntime
 from app.web.deps import RuntimeDep
 from app.web.schemas import (
     ContentPrintRequest,
@@ -26,6 +30,7 @@ from app.web.schemas import (
     CustomChatRequest,
     CustomRenderRequest,
     PrintJobOut,
+    WechatTextCaptureOut,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,103 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/content", tags=["content"])
 
 _RENDER_ID = re.compile(r"^[0-9a-f]{20}$")
+
+# 同一时间只允许一次桌面自动化，避免两次读取互相抢鼠标和剪贴板。
+_capture_lock = asyncio.Lock()
+
+# 聊天里输入这些说法也触发同一读取流程（FR-3.13）。
+_WECHAT_CAPTURE_PHRASES = (
+    "获取文件传输助手内容",
+    "读取文件传输助手内容",
+    "获取文件传输助手的最后一条",
+    "打印文件传输助手里的作业",
+    "打印文件传输助手的作业",
+)
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """桌面自动化只允许本机页面触发，手机/局域网访问一律拒绝。"""
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if address.is_loopback:
+        return True
+    mapped = getattr(address, "ipv4_mapped", None)
+    return bool(mapped is not None and mapped.is_loopback)
+
+
+def _is_wechat_capture_request(message: str) -> bool:
+    normalized = re.sub(r"[\s，。！？,.!?：:]+", "", message or "")
+    return any(phrase in normalized for phrase in _WECHAT_CAPTURE_PHRASES)
+
+
+async def _capture_wechat_text(
+    runtime: AppRuntime,
+    request: Request,
+) -> tuple[str, CustomDocument, ContentRenderOut]:
+    """用户主动触发：读取 → 本地排版 → 预览，不自动打印。"""
+    host = request.client.host if request.client else None
+    if not is_loopback_host(host):
+        raise HTTPException(
+            status_code=403,
+            detail="只能在电脑本机读取文件传输助手；手机或局域网页面不能触发桌面自动化。",
+        )
+    if not runtime.settings.wechat.desktop_read.enabled:
+        raise HTTPException(
+            status_code=422,
+            detail="读取文件传输助手已在配置中关闭（wechat.desktop_read.enabled）。",
+        )
+    if _capture_lock.locked():
+        raise HTTPException(status_code=409, detail="正在读取微信内容，请稍候再试。")
+
+    async with _capture_lock:
+        try:
+            text = await asyncio.to_thread(
+                runtime.wechat_text_reader.capture_last_message
+            )
+        except WechatTextError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception:
+            logger.exception("读取文件传输助手失败")
+            raise HTTPException(
+                status_code=500,
+                detail="读取微信内容时出错了，请重试；如果反复失败，请确认微信已打开。",
+            ) from None
+        try:
+            document = build_wechat_text_document(
+                text,
+                max_chars=runtime.settings.wechat.desktop_read.max_text_chars,
+            )
+        except WechatTextBuildError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    rendered = await _render_custom_document(runtime, document)
+    return text, document, rendered
+
+
+@router.post("/wechat-text/capture", response_model=WechatTextCaptureOut)
+async def capture_wechat_text(
+    request: Request,
+    runtime: RuntimeDep,
+) -> WechatTextCaptureOut:
+    """读取电脑微信“文件传输助手”最后一条纯文本并生成预览。
+
+    仅电脑本机可用；只读复制最后一条，不发送、不修改、不删除消息。
+    """
+    text, document, rendered = await _capture_wechat_text(runtime, request)
+    return WechatTextCaptureOut(
+        text=text,
+        char_count=len(text.strip()),
+        document=document,
+        render_id=rendered.render_id,
+        preview_url=rendered.preview_url,
+        warnings=rendered.warnings,
+    )
 
 
 @router.post("/poems/search", response_model=ContentSearchOut)
@@ -88,9 +190,28 @@ async def render_custom(
 
 @router.post("/custom/chat", response_model=CustomChatOut)
 async def custom_chat(
-    payload: CustomChatRequest, runtime: RuntimeDep
+    payload: CustomChatRequest,
+    request: Request,
+    runtime: RuntimeDep,
 ) -> CustomChatOut:
-    """自然语言 → Agent 生成结构化文档 → 排版预览。"""
+    """自然语言 → Agent 生成结构化文档 → 排版预览。
+
+    聊天里说“获取文件传输助手内容 / 打印文件传输助手里的作业”时，
+    不经过 LLM，直接走同一套只读桌面自动化。
+    """
+    if _is_wechat_capture_request(payload.message):
+        text, document, rendered = await _capture_wechat_text(runtime, request)
+        char_count = len(text.strip())
+        return CustomChatOut(
+            reply=f"已读取文件传输助手最后一条（{char_count} 字），请预览；"
+            "满意后点“打印这份”。",
+            document=document,
+            render_id=rendered.render_id,
+            preview_url=rendered.preview_url,
+            warnings=rendered.warnings,
+            wechat_text=text,
+            wechat_char_count=char_count,
+        )
     try:
         draft = await runtime.custom_content_agent.generate(
             payload.message, payload.current_document

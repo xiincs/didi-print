@@ -18,6 +18,7 @@ import type {
   SystemStatus,
   WechatDetection,
   WechatSessions,
+  WechatTextCaptureResult,
 } from '../types';
 
 export class ApiError extends Error {
@@ -256,6 +257,12 @@ export const api = {
         message,
         current_document: currentDocument,
       }),
+    });
+  },
+
+  async captureWechatText(): Promise<WechatTextCaptureResult> {
+    return request<WechatTextCaptureResult>('/api/content/wechat-text/capture', {
+      method: 'POST',
     });
   },
 

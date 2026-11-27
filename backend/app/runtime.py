@@ -16,6 +16,7 @@ from app.content.custom import CustomContentAgent
 from app.content.poem import PoemService
 from app.content.search import DeepSeekPoemSearch, PoemSearchService
 from app.content.studio import ContentStudio
+from app.desktop.wechat_text import WechatDesktopReader
 from app.docpipe.service import DocPipeline
 from app.imagepipe.analysis_service import ImageAnalysisService
 from app.imagepipe.pipeline import ImagePipeline
@@ -86,6 +87,8 @@ class AppRuntime:
         self.custom_content_agent = CustomContentAgent(
             settings, custom_prompt_provider=self.custom_system_prompt
         )
+        # 只在用户点击「获取文件传输助手内容」时调用；不持续运行。
+        self.wechat_text_reader = WechatDesktopReader(settings)
         self.agent_service = AgentService(
             settings,
             files=VisibleFileCatalog(self.file_repo, self.accepted_image_sessions),

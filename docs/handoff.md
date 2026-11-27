@@ -155,6 +155,7 @@ Remove-Item -Recurse -Force backend\data
 | 演示数据/模拟打印脚本 | 可用 | `scripts/seed-demo.py`、`scripts/mock-print-demo.py` |
 | PyInstaller + electron-builder 打包 | 已实测；`npm run dist` 产出 NSIS 安装包与免安装版，双击自动拉起后端 | `scripts/build-backend.ps1`、`electron-builder.yml` |
 | Windows/SumatraPDF + HP M1005 真机打印 | 2026-11-26 已验收：USB001、A4/黑白/无自动双面；首页直打、队列清空→`completed`、WS `print.updated` 均通过 | `printing/windows.py`、`printing/service.py` |
+| **文件传输助手纯文本获取（v0.6/J9）** | 2026-11-27 真机验证：定制打印页按钮 → 激活微信 → 底部向上右键 → Windows OCR 校验“复制” → 剪贴板序列号变化 → 1725 字原文 → 「微信文字」Edge PDF 预览；只本机回环可调，非文字有中文提示 | `desktop/wechat_text.py`、`content/wechat_text.py`、`web/routes/content.py`、`ContentView.vue` |
 
 ### 2.2 明确未完成（不要误判为 bug）
 
@@ -167,6 +168,7 @@ Remove-Item -Recurse -Force backend\data
 7. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
 8. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
 9. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
+10. **文件传输助手自动化只回归了“文字最后一条”**：图片/文件/语音/聊天记录作为最后一条的提示、125%/150% 缩放、多显示器、深色模式、微信 3.x 尚未逐项真机验证；微信 4.x 自绘 UI 的 UIA 树为空，实现使用“窗口像素定位 + Windows OCR 菜单校验”，依赖系统中文 OCR 语言包。
 
 ---
 
@@ -176,7 +178,7 @@ Remove-Item -Recurse -Force backend\data
 cd E:\Projects202611\didi-print\backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：72 passed（当前基线；后续增加测试数量会变化）
+# 期望：138 passed（当前基线；后续增加测试数量会变化）
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -288,6 +290,18 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] `/api/printers` 的 Mock 状态随 `printer_state.json` 变化
 - [ ] WebSocket `/ws/events` 能收到 hello/ping；文件由 watcher 入库时收到 `file.ingested`
 
+**文件传输助手纯文本（v0.6）**
+
+- [ ] 手机微信把老师文字转发到“文件传输助手”，电脑微信打开该聊天，最后一条是这段文字
+- [ ] 定制打印页点「获取文件传输助手内容」→ 确认提示 → 开始读取；读取期间不要动鼠标键盘
+- [ ] 成功后显示“已读取…（N 字）”、原文摘要/查看原文、右侧 PDF 预览；点“打印这份”正常提交
+- [ ] 在聊天框输入“获取文件传输助手内容”也触发同一流程，并返回原文
+- [ ] 最后一条换成图片/文件/语音/聊天记录：给出“最后一条不是纯文字”中文提示，不点“打开/另存为”，不打印
+- [ ] 手机或局域网地址访问 `/content` 不显示该按钮；直接请求接口返回 403
+- [ ] 微信已开机自启：最小化/托盘隐藏时只恢复已有窗口，**不启动新微信实例**；恢复不了时提示手动打开；结束后鼠标位置与前台窗口恢复
+- [ ] 125%/150% 缩放、多显示器、深色模式下重试；微信升级后按同一清单回归
+- [ ] 若使用“独立聊天窗口”打开文件传输助手，确认自动化仍能定位（当前实现按主窗口标题/面积选择窗口）
+
 **目录监听/收件箱**
 
 ```powershell
@@ -372,6 +386,8 @@ cd backend
 - `backend/app/printing/`：后端协议、Mock、Windows/SumatraPDF、能力查询、串行提交/幂等。
 - `backend/app/printing/prepare.py`：多文件（PDF/图片/Word）按顺序合成单一 PDF、页码、横竖向旋转。
 - `backend/app/content/custom.py`：通用定制打印 Agent（自然语言 → 结构化文档块；工具 `search_web`）。
+- `backend/app/content/wechat_text.py`：文件传输助手原文 → 「微信文字」CustomDocument（只按空行切段、不改写原文）。
+- `backend/app/desktop/wechat_text.py`：Windows 桌面自动化（窗口定位/只恢复已有窗口、从下往上右键、Windows OCR 菜单校验、剪贴板序列号、恢复鼠标/前台窗口）；只读、不注入、不发送消息，绝不启动第二个微信实例。
 - `backend/app/content/templates/document.html`：通用文档块渲染（标题/段落/列表/表格/注音/田字格/分页）。
 - `backend/app/web/routes/content.py`：古诗检索、旧注音接口、通用定制 Agent 接口、预览与打印。
 - `backend/app/ops/cleanup.py`：保留策略清理（尚未调度）。

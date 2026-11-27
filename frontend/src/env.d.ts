@@ -14,6 +14,7 @@ interface DidiDesktopApi {
     backendManaged: boolean;
   }>;
   quit(): Promise<void>;
+  readClipboardText?(): Promise<string>;
 }
 
 interface Window {

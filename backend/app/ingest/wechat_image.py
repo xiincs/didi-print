@@ -1,4 +1,4 @@
-"""本地解码微信 3.x / 4.x 图片缓存（V1/V2 .dat）。
+"""本地解码微信 3.x / 4.x 图片缓存（V1/V2/旧版 XOR .dat）。
 
 微信 PC 端收到的图片不在普通目录里，4.x 保存在::
 
@@ -7,12 +7,15 @@
 3.x 则保存在 ``<账号>/FileStorage/MsgAttach/<会话>/Image/<YYYY-MM>/``
 或 ``<账号>/FileStorage/Image/<YYYY-MM>/``。
 
-V2 容器结构（V1 只有固定 AES 密钥不同）::
+4.x 的 V2 容器结构（V1 只有固定 AES 密钥不同）::
 
     [6B 魔数][4B aes_size][4B xor_size][1B 填充]
     [AES-128-ECB 密文，含首块 16B + aes_size 字节]
     [中间明文]
     [尾部单字节 XOR 密文]
+
+3.x（≤ 3.9）的 .dat 没有版本头，是**整文件单字节 XOR**；密钥因图片
+而异，可从图片头（JPEG/PNG/GIF/WebP 魔数）反推，不需要账号密钥。
 
 AES 密钥按账号本地推导，不联网、不读微信聊天数据库：
 
@@ -46,6 +49,8 @@ from pathlib import Path
 from Crypto.Cipher import AES
 from Crypto.Util import Padding
 from PIL import Image
+
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +188,50 @@ def decode_dat_bytes(data: bytes, keys: ImageKeys) -> tuple[bytes, str]:
     if fmt not in {"jpg", "png", "gif", "webp", "wxgf"}:
         raise WechatImageError("图片解码后不是常见图片格式")
     return blob, fmt
+
+
+def _legacy_xor_candidates(data: bytes) -> list[int]:
+    """从图片头反推 3.x 旧版 .dat 的整文件单字节 XOR 密钥。"""
+    head = data[:16]
+    candidates: list[int] = []
+    checks = (
+        (b"\xff\xd8\xff", 3),  # JPEG
+        (b"\x89PNG\r\n\x1a\n", 8),  # PNG
+        (b"GIF8", 4),  # GIF
+    )
+    for magic, length in checks:
+        if len(head) < length:
+            continue
+        key = head[0] ^ magic[0]
+        if bytes(byte ^ key for byte in head[:length]) == magic:
+            candidates.append(key)
+    if len(head) >= 12:
+        key = head[0] ^ 0x52  # "R"
+        decoded = bytes(byte ^ key for byte in head[:12])
+        if decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP":
+            candidates.append(key)
+    return candidates
+
+
+def decode_legacy_dat(data: bytes) -> tuple[bytes, str]:
+    """解码微信 3.x 旧版 .dat（整文件单字节 XOR，无 V1/V2 版本头）。"""
+    if len(data) < 16:
+        raise WechatImageError("图片缓存不完整")
+    keys = _legacy_xor_candidates(data)
+    if not keys:
+        raise WechatImageError("不是微信 V1/V2 图片缓存")
+    for key in keys:
+        blob = data if key == 0 else bytes(byte ^ key for byte in data)
+        fmt = image_format(blob)
+        if fmt not in {"jpg", "png", "gif", "webp"}:
+            continue
+        try:
+            with Image.open(io.BytesIO(blob)) as image:
+                _ = image.size
+        except Exception:
+            continue
+        return blob, fmt
+    raise WechatImageError("图片解码后不是常见图片格式")
 
 
 def _variant_paths(base: Path) -> list[Path]:
@@ -421,7 +470,7 @@ class WechatImageDecoder:
         ]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
-            proc = subprocess.run(
+            proc = spawn.run(
                 command,
                 input=blob[offset:],
                 capture_output=True,
@@ -446,19 +495,32 @@ class WechatImageDecoder:
 
     def decode_base(self, base: Path) -> DecodedImage | None:
         account = _account_dir(base)
-        if account is None:
-            return None
-        keys = self._keys_for(account)
-        if keys is None:
-            return None
+        keys: ImageKeys | None = None
+        keys_checked = False
 
         for variant in _variant_paths(base):
             if not variant.is_file():
                 continue
             try:
-                blob, fmt = decode_dat_bytes(variant.read_bytes(), keys)
-            except (OSError, WechatImageError):
+                raw = variant.read_bytes()
+            except OSError:
                 continue
+            if raw[:6] in (V2_MAGIC, V1_MAGIC):
+                if not keys_checked:
+                    keys = self._keys_for(account) if account is not None else None
+                    keys_checked = True
+                if keys is None:
+                    continue
+                try:
+                    blob, fmt = decode_dat_bytes(raw, keys)
+                except WechatImageError:
+                    continue
+            else:
+                # 微信 3.9 及更早版本：无版本头，整文件单字节 XOR。
+                try:
+                    blob, fmt = decode_legacy_dat(raw)
+                except WechatImageError:
+                    continue
             if fmt == "wxgf":
                 decoded = self._decode_wxgf(blob)
                 if decoded is None:

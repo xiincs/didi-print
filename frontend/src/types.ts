@@ -241,6 +241,17 @@ export interface CustomChatResult {
   render_id: string;
   preview_url: string;
   warnings: string[];
+  wechat_text?: string | null;
+  wechat_char_count?: number | null;
+}
+
+export interface WechatTextCaptureResult {
+  text: string;
+  char_count: number;
+  document: CustomDocument;
+  render_id: string;
+  preview_url: string;
+  warnings: string[];
 }
 
 export interface CustomPrompt {

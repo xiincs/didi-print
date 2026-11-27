@@ -15,6 +15,7 @@ from app.ingest.wechat_image import (
     V2_MAGIC,
     ImageKeys,
     WechatImageDecoder,
+    WechatImageError,
     _account_dir,
     _find_uin_key,
     _hevc_offset,
@@ -22,6 +23,7 @@ from app.ingest.wechat_image import (
     _resolve_ffmpeg,
     _xor_key_candidates,
     decode_dat_bytes,
+    decode_legacy_dat,
 )
 
 _KEY = b"0123456789abcdef"
@@ -87,6 +89,42 @@ def test_decode_base_wechat_3x_v1(tmp_path):
     assert decoded is not None
     assert decoded.format == "png"
     assert decoded.data == image
+
+
+def _legacy_xor(image: bytes, key: int) -> bytes:
+    return bytes(byte ^ key for byte in image)
+
+
+def test_decode_legacy_xor_3x_png(tmp_path):
+    account = tmp_path / "WeChat Files" / "wxid_test"
+    img_dir = account / "FileStorage" / "MsgAttach" / "hash" / "Image" / "2026-11"
+    img_dir.mkdir(parents=True)
+    image = _png(64, 48)
+    base = img_dir / "abc.dat"
+    base.write_bytes(_legacy_xor(image, 0x5A))
+
+    # 3.x 旧版 XOR 不需要账号密钥，独立于 msg/file 布局也能解。
+    decoder = WechatImageDecoder(tmp_path / "keys.json")
+    decoded = decoder.decode_base(base)
+
+    assert decoded is not None
+    assert decoded.format == "png"
+    assert decoded.data == image
+
+
+def test_decode_legacy_xor_3x_jpeg():
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), (255, 0, 0)).save(buffer, "JPEG")
+    image = buffer.getvalue()
+    blob, fmt = decode_legacy_dat(_legacy_xor(image, 0x37))
+
+    assert fmt == "jpg"
+    assert blob == image
+
+
+def test_decode_legacy_rejects_non_image():
+    with pytest.raises(WechatImageError):
+        decode_legacy_dat(b"\x00" * 64)
 
 
 def test_returns_wxgf_container_untouched():

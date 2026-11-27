@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import type { FileItem } from '../types';
 import AppIcon from './AppIcon.vue';
 
-const props = defineProps<{ images: FileItem[] }>();
+const props = defineProps<{ images: FileItem[]; latest?: boolean }>();
 const emit = defineEmits<{ open: [] }>();
 
 const count = computed(() => props.images.length);
@@ -41,9 +41,11 @@ function hideImage(event: Event): void {
       <span v-if="!preview.length" class="stack-empty">
         <AppIcon name="image" :size="30" />
       </span>
+      <span v-if="props.latest" class="latest-mark">最新</span>
       <span
         v-if="needsAttention"
         class="attention-mark"
+        :class="{ 'below-latest': props.latest }"
         title="这批图片里有需要看看的"
       >
         !
@@ -107,6 +109,22 @@ function hideImage(event: Event): void {
   color: #8aa0b5;
 }
 
+.latest-mark {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 21;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #fff;
+  background: #2f7cf6;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  box-shadow: 0 1px 4px rgba(30, 90, 180, 0.3);
+}
+
 .attention-mark {
   position: absolute;
   top: 6px;
@@ -122,6 +140,10 @@ function hideImage(event: Event): void {
   font-size: 12px;
   font-weight: 700;
   box-shadow: 0 1px 4px rgba(160, 100, 20, 0.3);
+}
+
+.attention-mark.below-latest {
+  top: 31px;
 }
 
 .count-badge {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron';
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -236,6 +236,7 @@ async function createWindow(backendReady: boolean): Promise<void> {
   });
 
   mainWindow.once('ready-to-show', () => {
+    mainWindow?.maximize();
     mainWindow?.show();
     if (process.env.DIDI_PRINT_KIOSK === '1') {
       mainWindow?.setKiosk(true);
@@ -247,6 +248,22 @@ async function createWindow(backendReady: boolean): Promise<void> {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  // Electron 不会像浏览器那样自带右键菜单，这里给输入框补上剪切/复制/粘贴/全选。
+  const contextWindow = mainWindow;
+  contextWindow.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable) {
+      return;
+    }
+    const menu = Menu.buildFromTemplate([
+      { label: '剪切', role: 'cut', enabled: params.editFlags.canCut },
+      { label: '复制', role: 'copy', enabled: params.editFlags.canCopy },
+      { label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste },
+      { type: 'separator' },
+      { label: '全选', role: 'selectAll', enabled: params.editFlags.canSelectAll },
+    ]);
+    menu.popup({ window: contextWindow });
   });
 
   mainWindow.on('closed', () => {
@@ -295,6 +312,8 @@ if (!gotLock) {
   ipcMain.handle('app:quit', () => {
     app.quit();
   });
+
+  ipcMain.handle('app:read-clipboard-text', () => clipboard.readText());
 
   app.whenReady().then(async () => {
     ensureAutoStart();
