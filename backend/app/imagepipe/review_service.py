@@ -30,8 +30,6 @@ _TERMINAL_AI_STATUSES = {"ready", "rejected", "skipped"}
 # 这些是模型输出预算/空响应问题，重跑一次通常能恢复；密钥/余额错误不重试。
 _RETRYABLE_ERROR_MARKERS = (
     "长度上限",
-    "没有调用工具",
-    "步数上限",
     "模型调用失败",
 )
 
@@ -286,12 +284,24 @@ class ImageReviewService:
             if self._agent_factory is not None
             else ImageEditAgent(self.settings, client=self._client)
         )
+        previous = self.result_for(record)
+        initial_plan = None
+        if (
+            previous is not None
+            and previous.verdict == "printable"
+            and previous.plan is not None
+            and not previous.plan.is_identity
+        ):
+            # 重跑时保留上一轮已经确认的裁剪/拆页，避免好裁剪丢掉，
+            # 也让 Agent 只需要补增强/收尾。
+            initial_plan = previous.plan
         return await agent.review(
             path,
             record.display_name,
             on_draft=lambda draft: self._save_result(
                 record.id, draft, notify=True
             ),
+            initial_plan=initial_plan,
         )
 
     def _should_retry(self, result: ImageAIResult) -> bool:

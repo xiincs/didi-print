@@ -8,7 +8,13 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app.imagepipe.adjust import normalize_corners
-from app.imagepipe.edit import render_file_plan, zoom_region
+from app.imagepipe.edit import (
+    crop_edge_stats,
+    crop_edge_text_warnings,
+    render_file_plan,
+    suggest_corners_from_stats,
+    zoom_region,
+)
 from app.imagepipe.edit_plan import (
     CropPlan,
     EditPlan,
@@ -282,6 +288,19 @@ def test_erase_render_fills_white_on_target_page(settings, tmp_path) -> None:
             page.close()
 
 
+def test_crop_edge_warning_detects_text_near_line(settings, tmp_path) -> None:
+    path = tmp_path / "edge-warning.jpg"
+    image = Image.new("RGB", (1000, 1400), (250, 250, 248))
+    draw = ImageDraw.Draw(image)
+    for y in range(200, 1200, 80):
+        draw.rectangle((730, y, 780, y + 40), fill=(20, 20, 20))
+    image.save(path, quality=92)
+    image.close()
+    plan = EditPlan(crop=CropPlan.rect([0.0, 0.0, 0.75, 1.0]))
+    warnings = crop_edge_text_warnings(path, plan)
+    assert any("右边" in item for item in warnings), warnings
+
+
 def test_revision_changes_with_plan() -> None:
     first = ai_revision("abc", {"image_ai": {"version": 1, "status": "queued"}})
     second = ai_revision(
@@ -295,3 +314,23 @@ def test_revision_changes_with_plan() -> None:
         },
     )
     assert first != second
+
+
+def test_crop_edge_stats_reports_local_edge(tmp_path) -> None:
+    """线外有连续黑边时，报告局部边缘偏移，而不是让模型用橡皮描边。"""
+    path = tmp_path / "edge-stats.jpg"
+    image = Image.new("RGB", (900, 1200), (245, 245, 243))
+    draw = ImageDraw.Draw(image)
+    # 纸面是浅色；右侧裁剪线（0.88≈792px）外面有一条连续黑色纸边。
+    draw.rectangle((795, 150, 806, 1050), fill=(18, 18, 20))
+    image.save(path, quality=95)
+    image.close()
+
+    plan = EditPlan(crop=CropPlan.rect([0.05, 0.08, 0.88, 0.92]))
+    stats = {item["side"]: item for item in crop_edge_stats(path, plan)}
+    right = stats["right"]
+    assert right["edge_offset"] > 0
+    assert "边缘" in right["suggest"]
+    suggested = suggest_corners_from_stats(plan, list(stats.values()))
+    assert suggested is not None
+    assert suggested[1][0] > 0.88

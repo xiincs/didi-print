@@ -553,6 +553,81 @@ def _detect_page_quad(gray: Any) -> PageQuad | None:
     return best
 
 
+def _fallback_page_quad(gray: Any) -> PageQuad | None:
+    """低置信度纸面候选：取最大亮区轮廓的四边形。
+
+    正常检测严格打分，键盘遮挡/白桌面时经常返回 None；这里给 Agent 一个
+    粗锚点（confidence≈0.2），避免它完全靠 zoom 目测纸边。
+    """
+    if cv2 is None or np is None:  # pragma: no cover
+        return None
+    height, width = gray.shape
+    scale = min(1.0, 900.0 / max(height, width))
+    if scale < 1.0:
+        work = cv2.resize(
+            gray,
+            (max(1, int(width * scale)), max(1, int(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        work = gray
+    blur = cv2.GaussianBlur(work, (5, 5), 0)
+    _, bright = cv2.threshold(
+        blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    bright = cv2.morphologyEx(
+        bright, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8), iterations=2
+    )
+    contours, _ = cv2.findContours(
+        bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    small_height, small_width = bright.shape
+    area_ratio = float(cv2.contourArea(contour)) / float(
+        small_height * small_width
+    )
+    if not 0.25 <= area_ratio <= 0.9:
+        return None
+    perimeter = cv2.arcLength(contour, True)
+    for epsilon in (0.02, 0.03, 0.05, 0.08):
+        approx = cv2.approxPolyDP(contour, epsilon * perimeter, True)
+        if len(approx) != 4 or not cv2.isContourConvex(approx):
+            continue
+        ordered = _order_quad(approx.reshape(4, 2))
+        # 贴满画面的亮区通常是桌面/背景，不是纸张；宁可返回 None，
+        # 也不要给 Agent 一个整图候选。
+        on_border = sum(
+            1
+            for x, y in ordered
+            if min(
+                x / max(1.0, small_width),
+                y / max(1.0, small_height),
+                1.0 - x / max(1.0, small_width),
+                1.0 - y / max(1.0, small_height),
+            )
+            <= 0.01
+        )
+        if on_border >= 2:
+            continue
+        points = [
+            [
+                float(ordered[index][0] / small_width),
+                float(ordered[index][1] / small_height),
+            ]
+            for index in range(4)
+        ]
+        return PageQuad(
+            points=points,
+            confidence=0.2,
+            angle=0.0,
+            area_ratio=area_ratio,
+            perspective=0.0,
+        )
+    return None
+
+
 def _quad_mask(shape: tuple[int, int], quad: PageQuad | None) -> Any:
     height, width = shape
     mask = np.ones((height, width), dtype=np.uint8) * 255
@@ -715,12 +790,22 @@ def detect_page_hint(path: Path, rotation: int = 0) -> dict[str, Any] | None:
         array = np.asarray(work)
         gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
         quad = _detect_page_quad(gray)
+        fallback = False
+        if quad is None:
+            quad = _fallback_page_quad(gray)
+            fallback = quad is not None
         two_page = _detect_two_page(gray, quad)
         return {
             "width": width,
             "height": height,
             "page_quad": quad.to_dict() if quad is not None else None,
             "two_page": two_page.to_dict() if two_page is not None else None,
+            "fallback": fallback,
+            "note": (
+                "低置信度候选（fallback=true），必须自己看原图确认。"
+                if fallback
+                else "本地候选，必须自己看原图确认。"
+            ),
         }
     finally:
         image.close()

@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageEnhance
 
 from app.imagepipe.adjust import _enhance_photo, _normalize_document, _warp_page
 from app.imagepipe.analysis import PageQuad, _frame_paper_ratio
-from app.imagepipe.edit_plan import EditPlan, corners_bbox
+from app.imagepipe.edit_plan import CropPlan, EditPlan, corners_bbox
 from app.imagepipe.enhance import open_image, resize_long_edge
 
 try:  # OpenCV 是正式依赖；缺失时退化为 Pillow 处理。
@@ -256,12 +256,13 @@ def render_plan(
 
     results: list[Image.Image] = []
     for index, page in enumerate(pages, start=1):
+        # 擦除放在增强之前：先把纸边键盘/桌面残留盖成白色，白底检查
+        # （paper_border_ratio）才能通过；否则模型只能拿到灰底结果。
+        page = _apply_erasures(page, plan.erasures, index)
         try:
             page = _enhance_page(page, plan, low_res=low_res)
         except Exception:
             logger.exception("图片增强失败，改用原图")
-        # 擦除在增强之后：白底/去阴影处理产生的黑边、残留也能一并盖掉。
-        page = _apply_erasures(page, plan.erasures, index)
         if max_long_edge is not None:
             page = resize_long_edge(page, max_long_edge)
         if grayscale:
@@ -383,10 +384,15 @@ def crop_overlay_image(
 ) -> Image.Image:
     """原图叠加当前裁剪线 + 0.1 网格，供 Agent 校准四角。
 
-    坐标与 ``set_crop`` 一致：按当前旋转后的画面归一化 0~1。
+    坐标与 ``set_crop`` 一致：按当前旋转后的画面归一化 0~1。四角越界时
+    四周补白，画面外的红线和角点也会画出来，避免模型把越界角误认为无效。
     """
-    source = _oriented_source(path, plan.rotation)
+    points = _plan_crop_points(plan)
+    source, offset_x, offset_y, photo_w, photo_h, pixels = (
+        _padded_oriented_source(path, plan, points)
+    )
     try:
+        scale = 1.0
         if max(source.size) > max_edge:
             scale = max_edge / max(source.size)
             source = source.resize(
@@ -398,25 +404,28 @@ def crop_overlay_image(
             )
         canvas = source.convert("RGB")
         draw = ImageDraw.Draw(canvas)
-        width, height = canvas.size
+        x0 = offset_x * scale
+        y0 = offset_y * scale
+        photo_x1 = (offset_x + photo_w) * scale
+        photo_y1 = (offset_y + photo_h) * scale
+        photo_w_scaled = photo_x1 - x0
+        photo_h_scaled = photo_y1 - y0
+        # 网格只画在照片上，白边区域不画，避免模型把白边当成纸面。
         for index in range(1, 10):
-            x = int(width * index / 10)
-            y = int(height * index / 10)
-            draw.line((x, 0, x, height), fill=(205, 205, 205), width=1)
-            draw.line((0, y, width, y), fill=(205, 205, 205), width=1)
+            x = int(x0 + photo_w_scaled * index / 10)
+            y = int(y0 + photo_h_scaled * index / 10)
+            draw.line((x, y0, x, photo_y1), fill=(205, 205, 205), width=1)
+            draw.line((x0, y, photo_x1, y), fill=(205, 205, 205), width=1)
         for index in range(11):
             ratio = index / 10
-            x = min(width - 24, int(width * ratio) + 2)
-            y = min(height - 12, int(height * ratio) + 2)
-            draw.text((x, 2), f"{ratio:.1f}", fill=(120, 120, 120))
-            draw.text((2, y), f"{ratio:.1f}", fill=(120, 120, 120))
-        points = _plan_crop_points(plan)
-        if len(points) == 4:
-            pixels = [
-                (float(x) * width, float(y) * height) for x, y in points
-            ]
-            draw.line([*pixels, pixels[0]], fill=(230, 40, 30), width=4)
-            for px, py in pixels:
+            x = min(int(photo_x1) - 24, int(x0 + photo_w_scaled * ratio) + 2)
+            y = min(int(photo_y1) - 12, int(y0 + photo_h_scaled * ratio) + 2)
+            draw.text((x, int(y0) + 2), f"{ratio:.1f}", fill=(120, 120, 120))
+            draw.text((int(x0) + 2, y), f"{ratio:.1f}", fill=(120, 120, 120))
+        if len(pixels) == 4:
+            scaled = [(px * scale, py * scale) for px, py in pixels]
+            draw.line([*scaled, scaled[0]], fill=(230, 40, 30), width=4)
+            for px, py in scaled:
                 draw.ellipse(
                     (px - 6, py - 6, px + 6, py + 6),
                     outline=(230, 40, 30),
@@ -436,6 +445,48 @@ def _oriented_source(path: Path, rotation: int) -> Image.Image:
         image.close()
 
 
+def _padded_oriented_source(
+    path: Path, plan: EditPlan, points: list[tuple[float, float]]
+) -> tuple[Image.Image, int, int, int, int, list[tuple[float, float]]]:
+    """旋转后的原图；四角越界时四周补白，让画面外的红线也能画出来。
+
+    返回 ``(图片, 图片左偏移, 图片上偏移, 照片宽, 照片高, 角点像素坐标)``。
+    没有越界时返回原图、偏移 0、角点像素坐标。
+    """
+    source = _oriented_source(path, plan.rotation)
+    width, height = source.size
+    if not points:
+        return source, 0, 0, width, height, []
+    pixel_points = [(float(x) * width, float(y) * height) for x, y in points]
+    left_over = max(0.0, -min(x for x, _ in pixel_points))
+    right_over = max(0.0, max(x for x, _ in pixel_points) - width)
+    top_over = max(0.0, -min(y for _, y in pixel_points))
+    bottom_over = max(0.0, max(y for _, y in pixel_points) - height)
+    if max(left_over, right_over, top_over, bottom_over) < 1.0:
+        return source, 0, 0, width, height, pixel_points
+
+    margin = 24
+    pad_left = int(round(left_over)) + margin
+    pad_right = int(round(right_over)) + margin
+    pad_top = int(round(top_over)) + margin
+    pad_bottom = int(round(bottom_over)) + margin
+    canvas = Image.new(
+        "RGB",
+        (width + pad_left + pad_right, height + pad_top + pad_bottom),
+        (255, 255, 255),
+    )
+    canvas.paste(source, (pad_left, pad_top))
+    source.close()
+    return (
+        canvas,
+        pad_left,
+        pad_top,
+        width,
+        height,
+        [(x + pad_left, y + pad_top) for x, y in pixel_points],
+    )
+
+
 def _plan_crop_points(plan: EditPlan) -> list[tuple[float, float]]:
     if plan.crop.mode == "rect" and plan.crop.box is not None:
         x0, y0, x1, y1 = plan.crop.box
@@ -443,6 +494,392 @@ def _plan_crop_points(plan: EditPlan) -> list[tuple[float, float]]:
     if plan.crop.mode == "quad" and plan.crop.corners is not None:
         return [(float(x), float(y)) for x, y in plan.crop.corners]
     return []
+
+
+def textlike_components(image: Image.Image) -> int:
+    """粗略统计“文字状小笔画”连通域；黑边/键盘通常是一整块，会被排除。"""
+    if cv2 is None or np is None:  # pragma: no cover
+        return 0
+    gray = np.asarray(image.convert("L"))
+    height, width = gray.shape[:2]
+    if height < 8 or width < 8:
+        return 0
+    scale = min(1.0, 800.0 / max(height, width))
+    if scale < 1.0:
+        gray = cv2.resize(
+            gray,
+            (max(1, int(width * scale)), max(1, int(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    height, width = gray.shape[:2]
+    _, mask = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+    )
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    found = 0
+    for index in range(1, count):
+        x, y, w, h, area = (int(v) for v in stats[index])
+        del x, y
+        if area < 8:
+            continue
+        if w < 2 or h < 5:
+            continue
+        # 整条黑边/键盘：宽或高接近画面，或面积过大，不算文字。
+        if w > width * 0.8 or h > height * 0.8:
+            continue
+        if area > width * height * 0.2:
+            continue
+        found += 1
+    return found
+
+
+def crop_edge_text_warnings(
+    path: Path, plan: EditPlan, *, min_components: int = 1
+) -> list[str]:
+    """检查文字/笔画是否真的横跨裁剪线，返回给 Agent 的警告。
+
+    旧做法是“裁剪线附近有笔画就报警”，纸边贴边时会大量误报，逼模型把
+    裁剪线往纸内缩。这里改成：只有同一个文字状连通域同时出现在裁剪线
+    内、外两侧，才算“切字”。纸边在画面外时，线外没有像素，不会误报。
+    """
+    if cv2 is None or np is None:  # pragma: no cover
+        return []
+    points = _plan_crop_points(plan)
+    if len(points) != 4:
+        return []
+    image, _ox, _oy, _pw, _ph, pixels = _padded_oriented_source(
+        path, plan, points
+    )
+    try:
+        if len(pixels) != 4:
+            return []
+        scale = min(1.0, 1600.0 / max(image.width, image.height))
+        work = image.convert("RGB")
+        if scale < 1.0:
+            work = work.resize(
+                (
+                    max(1, int(image.width * scale)),
+                    max(1, int(image.height * scale)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+        width, height = work.size
+        scaled_points = [(px * scale, py * scale) for px, py in pixels]
+        inside = np.zeros((height, width), np.uint8)
+        polygon = np.array(
+            [[int(round(x)), int(round(y))] for x, y in scaled_points],
+            dtype=np.int32,
+        )
+        cv2.fillPoly(inside, [polygon], 255)
+        gray = cv2.cvtColor(np.asarray(work), cv2.COLOR_RGB2GRAY)
+        _threshold, ink = cv2.threshold(
+            gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+        )
+        count, labels, stats, centroids = cv2.connectedComponentsWithStats(
+            ink, 8
+        )
+        total = height * width
+        side_lines = []
+        for end, side in ((1, "上边"), (2, "右边"), (3, "下边"), (0, "左边")):
+            start = (end - 1) % 4
+            x1, y1 = scaled_points[start]
+            x2, y2 = scaled_points[end]
+            a, b = y1 - y2, x2 - x1
+            norm = float(np.hypot(a, b))
+            if norm < 1e-6:
+                side_lines.append((side, 0.0, 0.0, 0.0))
+                continue
+            a, b = a / norm, b / norm
+            c = -(a * x1 + b * y1)
+            side_lines.append((side, a, b, c))
+        crossings = {side: 0 for side, _a, _b, _c in side_lines}
+        for index in range(1, count):
+            x, y, w, h, area = (int(value) for value in stats[index])
+            del x, y
+            if area < 8 or w < 2 or h < 5:
+                continue
+            if w > width * 0.8 or h > height * 0.8:
+                continue
+            if area > total * 0.2:
+                continue
+            component = labels == index
+            if not np.any(component & (inside > 0)):
+                continue
+            if not np.any(component & (inside == 0)):
+                continue
+            cx, cy = (float(value) for value in centroids[index])
+            nearest_side = min(
+                side_lines,
+                key=lambda item: abs(item[1] * cx + item[2] * cy + item[3]),
+            )[0]
+            crossings[nearest_side] += 1
+        warnings: list[str] = []
+        for side, found in crossings.items():
+            if found >= min_components:
+                warnings.append(
+                    f"{side}裁剪线横跨 {found} 处文字/笔画，"
+                    "可能切到内容，请放大边带确认"
+                )
+        return warnings
+    finally:
+        work.close()
+        image.close()
+
+
+def crop_edge_stats(
+    path: Path,
+    plan: EditPlan,
+    *,
+    samples: int = 48,
+    search_ratio: float = 0.05,
+) -> list[dict[str, Any]]:
+    """当前裁剪每条边的数值诊断：局部边缘偏移、内外亮度、建议移动量。
+
+    只沿当前裁剪边的法线做 1D 亮度剖面，找最近的强梯度（纸边/阴影/背景
+    交界），不做全局纸面检测、不自动改计划。用于回答“这条线是否在纸边/
+    阴影里、该向内还是向外移多少”。
+
+    关键点：不能简单地“外面黑就向外移”。纸面上方是黑键盘时，向外移会把
+    键盘带进来；只有当局部梯度显示纸边在更外侧时才建议向外。
+    """
+    if cv2 is None or np is None:  # pragma: no cover
+        return []
+    points = _plan_crop_points(plan)
+    if len(points) != 4:
+        return []
+    image = _oriented_source(path, plan.rotation)
+    work = image.convert("L")
+    original_work = work
+    try:
+        scale = min(1.0, 1600.0 / max(work.size))
+        if scale < 1.0:
+            work = work.resize(
+                (
+                    max(1, int(work.width * scale)),
+                    max(1, int(work.height * scale)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+            original_work.close()
+        gray = np.asarray(work, dtype=np.float32)
+        height, width = gray.shape[:2]
+        if height < 16 or width < 16:
+            return []
+        points_px = [(x * width, y * height) for x, y in points]
+        centroid_x = sum(point[0] for point in points_px) / 4.0
+        centroid_y = sum(point[1] for point in points_px) / 4.0
+        base_search = max(4, int(min(width, height) * search_ratio))
+        result: list[dict[str, Any]] = []
+        for side, start_index, end_index in (
+            ("top", 0, 1),
+            ("right", 1, 2),
+            ("bottom", 2, 3),
+            ("left", 3, 0),
+        ):
+            p1 = points_px[start_index]
+            p2 = points_px[end_index]
+            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+            length = float(np.hypot(dx, dy))
+            if length < 1e-6:
+                continue
+            nx, ny = -dy / length, dx / length
+            mid_x, mid_y = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
+            # 法线指向裁剪框外侧。
+            if (mid_x - centroid_x) * nx + (mid_y - centroid_y) * ny < 0:
+                nx, ny = -nx, -ny
+            edge_offsets: list[float] = []
+            edge_strengths: list[float] = []
+            inside_brights: list[float] = []
+            outside_brights: list[float] = []
+            inside_darks: list[float] = []
+            outside_darks: list[float] = []
+            for index in range(1, samples + 1):
+                ratio = 0.05 + 0.9 * index / (samples + 1)
+                px = p1[0] + dx * ratio
+                py = p1[1] + dy * ratio
+                if not (1 <= px < width - 1 and 1 <= py < height - 1):
+                    continue
+                # 贴着画面边缘的裁剪边，外侧可搜索范围很小；按实际可用
+                # 距离取非对称剖面，避免整条边因为越界而一个样本都取不到。
+                outward_limit = 0
+                while outward_limit < base_search:
+                    x = int(round(px + nx * (outward_limit + 1)))
+                    y = int(round(py + ny * (outward_limit + 1)))
+                    if not (0 <= x < width and 0 <= y < height):
+                        break
+                    outward_limit += 1
+                inward_limit = 0
+                while inward_limit < base_search:
+                    x = int(round(px - nx * (inward_limit + 1)))
+                    y = int(round(py - ny * (inward_limit + 1)))
+                    if not (0 <= x < width and 0 <= y < height):
+                        break
+                    inward_limit += 1
+                if outward_limit + inward_limit < 8:
+                    continue
+                step = max(1, (outward_limit + inward_limit) // 32)
+                offsets = list(
+                    range(-inward_limit, outward_limit + 1, step)
+                )
+                values = [
+                    float(
+                        gray[
+                            int(round(py + ny * offset)),
+                            int(round(px + nx * offset)),
+                        ]
+                    )
+                    for offset in offsets
+                ]
+                if len(values) < 8:
+                    continue
+                profile = np.asarray(values, dtype=np.float32)
+                smooth = np.convolve(profile, np.ones(3) / 3.0, mode="same")
+                gradient = np.abs(np.diff(smooth))
+                if gradient.size < 3:
+                    continue
+                peak = int(np.argmax(gradient[1:-1]) + 1)
+                strength = float(gradient[peak])
+                if strength < 4.0:
+                    continue
+                edge_offsets.append(offsets[peak] / float(min(width, height)))
+                edge_strengths.append(strength)
+                third = max(1, len(profile) // 3)
+                inside = float(np.mean(profile[:third]))
+                outside = float(np.mean(profile[-third:]))
+                inside_brights.append(inside)
+                outside_brights.append(outside)
+                mid = (max(inside, outside) + min(inside, outside)) / 2.0
+                inside_darks.append(float((profile[:third] < mid).mean()))
+                outside_darks.append(float((profile[-third:] < mid).mean()))
+            if not edge_offsets:
+                result.append(
+                    {
+                        "side": side,
+                        "position": round(
+                            (
+                                (p1[1] + p2[1]) / 2.0 / height
+                                if side in {"top", "bottom"}
+                                else (p1[0] + p2[0]) / 2.0 / width
+                            ),
+                            4,
+                        ),
+                        "samples": 0,
+                        "suggest": "这条边附近没有明显边缘；按 show_crop 图判断",
+                    }
+                )
+                continue
+            edge_offset = float(np.median(edge_offsets))
+            edge_strength = float(np.median(edge_strengths))
+            inside_bright = float(np.median(inside_brights))
+            outside_bright = float(np.median(outside_brights))
+            ink_inside = float(np.median(inside_darks))
+            ink_outside = float(np.median(outside_darks))
+            position = (
+                (p1[1] + p2[1]) / 2.0 / height
+                if side in {"top", "bottom"}
+                else (p1[0] + p2[0]) / 2.0 / width
+            )
+            entry: dict[str, Any] = {
+                "side": side,
+                "position": round(position, 4),
+                "edge_offset": round(edge_offset, 4),
+                "edge_strength": round(edge_strength, 1),
+                "inside_brightness": round(inside_bright, 1),
+                "outside_brightness": round(outside_bright, 1),
+                "ink_inside": round(ink_inside, 3),
+                "ink_outside": round(ink_outside, 3),
+                "samples": len(edge_offsets),
+            }
+            if abs(edge_offset) < 0.008:
+                entry["suggest"] = (
+                    "局部强边缘与当前线基本重合；仍要看 show_crop 确认"
+                    "它是纸边还是内容"
+                )
+            else:
+                direction = "外" if edge_offset > 0 else "内"
+                entry["suggest"] = (
+                    f"最近的强边缘在当前线{direction}侧约 "
+                    f"{abs(edge_offset):.3f}；它可能是纸边、阴影或书壳，"
+                    "结合 show_crop 预览决定是否移动，不要用 erase 描边"
+                )
+            result.append(entry)
+        return result
+    finally:
+        work.close()
+        image.close()
+
+
+def suggest_corners_from_stats(
+    plan: EditPlan, stats: list[dict[str, Any]]
+) -> list[list[float]] | None:
+    """按 edge_stats 的 edge_offset 平移四条边，给出可直接 set_crop 的候选四角。
+
+    只做候选，不自动应用。边界偏移可能对应纸边/阴影/书壳，模型仍需
+    verify_crop/show_crop 确认没有切字。
+    """
+    points = _plan_crop_points(plan)
+    if len(points) != 4 or not stats:
+        return None
+    by_side = {item.get("side"): item for item in stats}
+    centroid_x = sum(point[0] for point in points) / 4.0
+    centroid_y = sum(point[1] for point in points) / 4.0
+    lines: dict[str, tuple[float, float, float]] = {}
+    for side, start, end in (
+        ("top", 0, 1),
+        ("right", 1, 2),
+        ("bottom", 2, 3),
+        ("left", 3, 0),
+    ):
+        p1, p2 = points[start], points[end]
+        a = p1[1] - p2[1]
+        b = p2[0] - p1[0]
+        c = p1[0] * p2[1] - p2[0] * p1[1]
+        norm = float(np.hypot(a, b)) if np is not None else 0.0
+        if norm < 1e-9:
+            return None
+        a, b, c = a / norm, b / norm, c / norm
+        mid_x, mid_y = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
+        if (mid_x - centroid_x) * a + (mid_y - centroid_y) * b < 0:
+            a, b, c = -a, -b, -c
+        offset = float(by_side.get(side, {}).get("edge_offset") or 0.0)
+        offset = max(-0.08, min(0.08, offset))
+        if abs(offset) < 0.004:
+            offset = 0.0
+        lines[side] = (a, b, c - offset)
+    corners: list[tuple[float, float]] = []
+    for first, second in (
+        ("left", "top"),
+        ("top", "right"),
+        ("right", "bottom"),
+        ("bottom", "left"),
+    ):
+        a1, b1, c1 = lines[first]
+        a2, b2, c2 = lines[second]
+        det = a1 * b2 - a2 * b1
+        if abs(det) < 1e-6:
+            return None
+        corners.append(
+            (
+                (b1 * c2 - b2 * c1) / det,
+                (c1 * a2 - c2 * a1) / det,
+            )
+        )
+    clamped = [
+        (max(-0.35, min(1.35, x)), max(-0.35, min(1.35, y)))
+        for x, y in corners
+    ]
+    # 面积/凸性用与 CropPlan 相同的规则校验；不合法就不给候选。
+    area = 0.0
+    for index, (x1, y1) in enumerate(clamped):
+        x2, y2 = clamped[(index + 1) % 4]
+        area += x1 * y2 - x2 * y1
+    if abs(area) / 2.0 < 0.15:
+        return None
+    try:
+        CropPlan.quad([[x, y] for x, y in clamped])
+    except ValueError:
+        return None
+    return [[round(x, 4), round(y, 4)] for x, y in clamped]
 
 
 def verify_crop_images(
@@ -461,10 +898,11 @@ def verify_crop_images(
     points = _plan_crop_points(plan)
     if len(points) != 4:
         raise ValueError("当前没有可验证的裁剪框")
-    oriented = _oriented_source(path, plan.rotation)
+    oriented, _offset_x, _offset_y, _photo_w, _photo_h, pixel_points = (
+        _padded_oriented_source(path, plan, points)
+    )
     try:
         width, height = oriented.size
-        pixel_points = [(x * width, y * height) for x, y in points]
 
         def _tile(
             left: int, top: int, right: int, bottom: int, label: str

@@ -157,7 +157,7 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.summary == "增强对比度"
 
 
-async def test_low_res_image_clamps_enhance_and_keeps_white_background_safe(
+async def test_low_res_white_background_allowed_with_warning(
     settings, tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
@@ -176,9 +176,6 @@ async def test_low_res_image_clamps_enhance_and_keeps_white_background_safe(
                     {"contrast": 1.4, "sharpness": 1.5, "white_background": True},
                 )
             ),
-            _response(
-                _Call("set_enhance", {"contrast": 1.4, "sharpness": 1.5})
-            ),
             _response(_Call("finish", {"summary": "轻度增强"})),
         ]
     )
@@ -186,10 +183,11 @@ async def test_low_res_image_clamps_enhance_and_keeps_white_background_safe(
         path, "low-res.jpg"
     )
     assert result.status == "ready"
-    # 这张图还没裁到纸边，白底请求被边缘安全检查拒绝（不是低分辨率限制）。
-    assert result.plan.enhance.white_background is False
+    # 不再强制拒绝；白底仍执行，但结果里给出风险 warning。
+    assert result.plan.enhance.white_background is True
     assert result.plan.enhance.contrast <= 1.25
     assert result.plan.enhance.sharpness <= 1.2
+    assert any("白底" in item for item in result.warnings)
 
 
 async def test_low_res_image_allows_white_background_after_crop(
@@ -238,7 +236,7 @@ async def test_low_res_image_allows_white_background_after_crop(
     assert result.plan.enhance.sharpness <= 1.2
 
 
-async def test_crop_requires_verify_before_finish(
+async def test_finish_without_verify_is_allowed_with_warning(
     settings, tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
@@ -258,9 +256,6 @@ async def test_crop_requires_verify_before_finish(
                 )
             ),
             _response(_Call("finish", {"summary": "裁边"})),
-            _response(_Call("verify_crop", {})),
-            _response(_Call("show_crop", {})),
-            _response(_Call("finish", {"summary": "裁边并确认"})),
         ]
     )
     result = await ImageEditAgent(_settings(settings), client=client).review(
@@ -268,7 +263,8 @@ async def test_crop_requires_verify_before_finish(
     )
     assert result.status == "ready"
     assert result.plan.crop.mode == "rect"
-    assert result.steps == 6
+    assert result.steps == 3
+    assert any("四角" in item for item in result.warnings)
 
 
 async def test_tool_before_classify_is_rejected(
@@ -475,10 +471,11 @@ def test_erase_comparison_images(settings, tmp_path) -> None:
     agent = ImageEditAgent(settings)
     agent._path = path
     agent._plan = EditPlan()
-    images = agent._erase_comparisons(
+    images, risks = agent._erase_comparisons(
         [EraserRegion.create(1, [0.0, 0.0, 1.0, 0.1])]
     )
     assert len(images) == 1
+    assert risks == []
     label, data, mime = images[0]
     assert "前后对比" in label
     assert mime == "image/jpeg"
@@ -487,6 +484,27 @@ def test_erase_comparison_images(settings, tmp_path) -> None:
         assert image.width > 0 and image.height > 0
     finally:
         image.close()
+
+
+def test_erase_reports_text_risk(settings, tmp_path) -> None:
+    """擦除框覆盖文字时报告风险，由模型看前后对比决定是否 undo。"""
+    from app.imagepipe.edit_plan import EditPlan, EraserRegion
+
+    path = tmp_path / "erase-guard.jpg"
+    image = Image.new("RGB", (900, 1200), (250, 250, 248))
+    draw = ImageDraw.Draw(image)
+    for y in range(200, 1000, 80):
+        for x in range(200, 700, 80):
+            draw.rectangle((x, y, x + 45, y + 40), fill=(20, 20, 20))
+    image.save(path, quality=92)
+    image.close()
+    agent = ImageEditAgent(settings)
+    agent._path = path
+    agent._plan = EditPlan()
+    _images, risks = agent._erase_comparisons(
+        [EraserRegion.create(1, [0.1, 0.1, 0.7, 0.7])]
+    )
+    assert risks
 
 
 def test_verify_crop_returns_corners_and_full_edges(
@@ -519,3 +537,61 @@ def test_verify_crop_returns_corners_and_full_edges(
         assert corner.size == (1024, 1024)
     finally:
         corner.close()
+
+
+def test_show_crop_includes_edge_stats(settings, tmp_path) -> None:
+    from app.imagepipe.edit_plan import CropPlan, EditPlan
+
+    path = _image(tmp_path / "edge-stats-agent.jpg")
+    agent = ImageEditAgent(settings)
+    agent._path = path
+    agent._plan = EditPlan(crop=CropPlan.rect([0.1, 0.1, 0.9, 0.9]))
+    agent._classified = True
+    agent._verdict = "printable"
+
+    result = agent._tool_show_crop({})
+    payload = json.loads(result.text)
+    assert payload["edge_stats"]
+    assert {item["side"] for item in payload["edge_stats"]} == {
+        "top",
+        "right",
+        "bottom",
+        "left",
+    }
+    assert payload["edge_summary"]
+    assert payload["suggested_corners"]
+    assert any("建议裁剪预览" in label for label, _data, _mime in result.images)
+
+
+async def test_review_resumes_previous_plan_and_can_enhance(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """重跑时保留上一轮裁剪，只补增强也能完成。"""
+    from app.imagepipe.edit_plan import CropPlan, EditPlan
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "resume.jpg")
+    seeded = EditPlan(crop=CropPlan.rect([0.1, 0.1, 0.9, 0.9]))
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "set_enhance",
+                    {
+                        "contrast": 1.15,
+                        "sharpness": 1.1,
+                        "white_background": True,
+                        "deshadow": True,
+                    },
+                )
+            ),
+            _response(_Call("finish", {"summary": "保留裁剪并白底"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "resume.jpg", initial_plan=seeded
+    )
+    assert result.status == "ready"
+    assert result.plan.crop == seeded.crop
+    assert result.plan.enhance.white_background is True
+    assert result.steps == 2
