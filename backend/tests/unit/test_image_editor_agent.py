@@ -595,3 +595,52 @@ async def test_review_resumes_previous_plan_and_can_enhance(
     assert result.plan.crop == seeded.crop
     assert result.plan.enhance.white_background is True
     assert result.steps == 2
+
+
+async def test_reports_activity_while_working(settings, tmp_path, monkeypatch) -> None:
+    """首页要看到 Agent 正在做什么：模型/工具每一步都应上报中文进度。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "progress.jpg", size=(1600, 2000))
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call("set_crop", {"mode": "rect", "box": [0.05, 0.05, 0.95, 0.95]})
+            ),
+            _response(
+                _Call(
+                    "set_enhance",
+                    {
+                        "contrast": 1.15,
+                        "sharpness": 1.1,
+                        "white_background": True,
+                        "deshadow": True,
+                    },
+                )
+            ),
+            _response(_Call("finish", {"summary": "裁边并白底"})),
+        ]
+    )
+    events: list[tuple[str, str]] = []
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path,
+        "progress.jpg",
+        on_activity=lambda status, activity: events.append((status, activity)),
+    )
+
+    assert result.status == "ready"
+    # 终态不再带“正在…”进度，避免首页卡片一直转圈。
+    assert result.activity == ""
+    statuses = {status for status, _activity in events}
+    assert "reviewing" in statuses
+    assert "optimizing" in statuses
+    texts = [activity for _status, activity in events]
+    assert any("判断" in text for text in texts)
+    assert any("裁" in text for text in texts)
+    assert any("白" in text for text in texts)
+    assert any("保存" in text for text in texts)

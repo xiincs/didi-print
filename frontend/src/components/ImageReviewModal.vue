@@ -165,6 +165,7 @@ async function load(): Promise<void> {
               needs_attention: false,
               suggested: { crop: false, split: false, rotation: 0 },
               ai_status: 'queued',
+              activity: '',
               verdict: null,
               reason: '',
               summary: '',
@@ -319,12 +320,16 @@ function previewUrl(
   );
 }
 
-function actionsText(report: ImageReport): string {
+function actionsText(report: ImageReport, file?: FileItem): string {
   if (report.mode === 'original') {
     return '按原图打印';
   }
   if (report.ai_pending) {
-    return 'AI 正在识别图片…';
+    return (
+      file?.image?.activity?.trim() ||
+      report.activity ||
+      'AI 正在识别图片'
+    );
   }
   if (report.verdict === 'clean') {
     return '白底黑字数字图，无需优化';
@@ -490,7 +495,7 @@ function markFailed(fileId: string): void {
                   <strong class="name" :title="file.name">{{ file.name }}</strong>
 
                   <template v-if="reports[file.id]">
-                    <p class="actions">{{ actionsText(reports[file.id]) }}</p>
+                    <p class="actions">{{ actionsText(reports[file.id], file) }}</p>
 
                     <template v-if="reports[file.id].issues.length">
                       <p
@@ -503,7 +508,11 @@ function markFailed(fileId: string): void {
                       </p>
                     </template>
                     <p v-else-if="reports[file.id].ai_pending" class="issue">
-                      AI 正在识别/整理图片，完成后会自动更新预览和页数。
+                      {{
+                        file.image?.activity?.trim() ||
+                        reports[file.id].activity ||
+                        'AI 正在识别/整理图片，完成后会自动更新预览和页数。'
+                      }}
                     </p>
                     <p v-else-if="!reports[file.id].analyzed" class="issue">
                       AI 还没有给出结果，请稍后再看看。

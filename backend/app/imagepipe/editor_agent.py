@@ -39,6 +39,7 @@ from app.imagepipe.edit import (
 )
 from app.imagepipe.edit_plan import (
     ALL_VERDICTS,
+    PENDING_STATUSES,
     CropPlan,
     EditPlan,
     EnhancePlan,
@@ -65,6 +66,32 @@ _MUTATING_TOOLS = {
 }
 # 每个改图工具成功执行前保存一份计划快照，undo 逐步回退。
 _MAX_UNDO = 20
+
+# 给家人看的实时进度：模型/工具正在做的那一步，用一句中文说清楚。
+_TOOL_ACTIVITIES = {
+    "classify": "正在判断图片内容",
+    "detect_page": "正在寻找纸张边缘",
+    "inspect": "正在检查整理效果",
+    "zoom": "正在放大查看细节",
+    "set_rotation": "正在把图片转正",
+    "set_crop": "正在裁掉纸边外的背景",
+    "set_deskew": "正在把纸张摆正",
+    "set_split": "正在把多页拆开",
+    "set_enhance": "正在让纸面更白、字更清楚",
+    "erase": "正在擦掉纸内的小污点",
+    "undo": "正在撤回上一步",
+    "verify_crop": "正在检查裁剪有没有切到字",
+    "show_crop": "正在核对裁剪四角",
+    "reset": "正在恢复原图",
+    "finish": "正在保存整理结果",
+}
+_CLASSIFY_ACTIVITIES = {
+    "printable": "确认是学习内容，开始整理",
+    "clean": "确认是数字文档，不需要整理",
+    "other": "判断为与学习无关的图片",
+    "unreadable": "图片太模糊，准备提示重拍",
+    "uncertain": "不太确定，准备让你确认",
+}
 
 # DeepSeek 推理模型把 reasoning_content 也计入 max_tokens。输出被截断时
 # 不写回空 assistant 消息，而是压缩思考后重试；最多重试 2 次。
@@ -426,6 +453,8 @@ class ImageEditAgent:
         self._started = 0.0
         self._deadline = 0.0
         self._on_draft: Callable[[ImageAIResult], None] | None = None
+        self._on_activity: Callable[[str, str], None] | None = None
+        self._activity = ""
         self._model_errors = 0
         self._output_budget = max(256, settings.image.ai_max_output_tokens)
         self._length_retries = 0
@@ -461,6 +490,7 @@ class ImageEditAgent:
         display_name: str,
         *,
         on_draft: Callable[[ImageAIResult], None] | None = None,
+        on_activity: Callable[[str, str], None] | None = None,
         initial_plan: EditPlan | None = None,
     ) -> ImageAIResult:
         if not self.available:
@@ -468,6 +498,7 @@ class ImageEditAgent:
         self._path = path
         self._display_name = display_name
         self._on_draft = on_draft
+        self._on_activity = on_activity
         if initial_plan is not None:
             # 用户/AI 重跑时保留上一轮已经确认的裁剪/拆页，避免从原图重来。
             self._plan = initial_plan
@@ -557,6 +588,7 @@ class ImageEditAgent:
         try:
             for step in range(1, self.settings.image.ai_max_steps + 1):
                 self._steps = step
+                self._report_activity(self._thinking_activity(step))
                 model_started = time.perf_counter()
                 response = await self._completion(messages)
                 choice = response.choices[0]
@@ -679,6 +711,9 @@ class ImageEditAgent:
                 step_tools: set[str] = set()
                 for call in calls:
                     step_tools.add(call.function.name)
+                    activity = _TOOL_ACTIVITIES.get(call.function.name)
+                    if activity:
+                        self._report_activity(activity)
                     result, is_finish = await self._execute(call)
                     messages.append(
                         {
@@ -984,6 +1019,7 @@ class ImageEditAgent:
                 logger.info("图片 Agent finish 被拒绝: %s", exc)
                 return _ToolResult(_json({"ok": False, "error": str(exc)})), False
             self._note_tool_success(name)
+            self._report_activity("整理完成，正在保存效果")
             return result, self._finished
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
@@ -995,6 +1031,12 @@ class ImageEditAgent:
         try:
             result = await asyncio.to_thread(handler, arguments)
             self._note_tool_success(name)
+            if name == "classify":
+                self._report_activity(
+                    _CLASSIFY_ACTIVITIES.get(
+                        self._verdict or "", "正在判断图片内容"
+                    )
+                )
             logger.info("图片 Agent 调用 %s: %s", name, result.text[:300])
             return result, False
         except (ValueError, ImageEditAgentError) as exc:
@@ -1771,6 +1813,29 @@ class ImageEditAgent:
             for page in pages:
                 page.close()
 
+    def _working_status(self) -> str:
+        return "optimizing" if self._verdict == "printable" else "reviewing"
+
+    def _thinking_activity(self, step: int) -> str:
+        """模型思考期间显示的状态；第一次是判断，之后是看整理效果。"""
+        if step <= 1 or not self._classified:
+            return "正在看图，判断是不是学习内容"
+        if self._verdict == "printable":
+            return "正在看整理效果，决定下一步"
+        return "正在确认图片类型"
+
+    def _report_activity(self, activity: str) -> None:
+        activity = activity.strip()
+        if not activity:
+            return
+        self._activity = activity
+        if self._on_activity is None:
+            return
+        try:
+            self._on_activity(self._working_status(), activity)
+        except Exception:
+            logger.exception("上报图片 Agent 进度失败")
+
     def _emit_draft(self) -> None:
         if self._on_draft is None or self._verdict != "printable":
             return
@@ -1847,6 +1912,8 @@ class ImageEditAgent:
             plan=plan,
             summary=summary,
             warnings=warnings,
+            # 只有仍在进行中的结果才带进度；终态由卡片展示最终摘要。
+            activity=self._activity if status in PENDING_STATUSES else "",
             steps=self._steps,
             elapsed_ms=int((time.monotonic() - self._started) * 1000),
             model=self.settings.agent.model,

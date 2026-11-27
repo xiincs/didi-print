@@ -581,6 +581,9 @@ class ImageAIResult:
     plan: EditPlan = field(default_factory=EditPlan)
     summary: str = ""
     warnings: list[str] = field(default_factory=list)
+    # 后台 Agent 当前正在做什么（中文短句）；首页据此显示实时进度。
+    # 终态结果会清空，避免卡片一直停在“整理中”。
+    activity: str = ""
     steps: int = 0
     elapsed_ms: int = 0
     model: str = ""
@@ -601,6 +604,7 @@ class ImageAIResult:
             "plan": self.plan.to_dict(),
             "summary": self.summary[:300],
             "warnings": [item[:200] for item in self.warnings[:6]],
+            "activity": self.activity[:80],
             "steps": int(self.steps),
             "elapsed_ms": int(self.elapsed_ms),
             "model": self.model,
@@ -637,6 +641,7 @@ class ImageAIResult:
                 if isinstance(warnings, list)
                 else []
             ),
+            activity=str(data.get("activity", ""))[:80],
             steps=int(data.get("steps", 0) or 0),
             elapsed_ms=int(data.get("elapsed_ms", 0) or 0),
             model=str(data.get("model", "")),
@@ -655,8 +660,10 @@ class ImageAIResult:
         return cls.from_dict(meta.get("image_ai"))
 
     @classmethod
-    def new(cls, status: str = "queued") -> ImageAIResult:
-        return cls(status=status, reviewed_at=_now_iso())
+    def new(cls, status: str = "queued", activity: str = "") -> ImageAIResult:
+        return cls(
+            status=status, activity=activity[:80], reviewed_at=_now_iso()
+        )
 
     @property
     def pending(self) -> bool:
@@ -751,12 +758,28 @@ class EffectivePlan:
         return actions or ["按原图打印"]
 
 
+# 进度文案每次模型/工具调用都会变化，但它不影响渲染结果；不排除的话，
+# 每次上报进度都会让预览缓存失效并触发一次无意义的重绘。
+_REVISION_IGNORED_AI_KEYS = {"activity"}
+
+
+def _revision_ai(meta: dict[str, Any] | None) -> Any:
+    ai = meta.get("image_ai") if meta else None
+    if not isinstance(ai, dict):
+        return ai
+    return {
+        key: value
+        for key, value in ai.items()
+        if key not in _REVISION_IGNORED_AI_KEYS
+    }
+
+
 def ai_revision(sha256: str, meta: dict[str, Any] | None) -> str:
     """预览缓存版本：AI 计划或手动调整变化时自动失效。"""
     meta = meta or {}
     payload = {
         "sha": sha256,
-        "ai": meta.get("image_ai"),
+        "ai": _revision_ai(meta),
         "adjustment": meta.get("image_adjustment"),
         "plan_version": PLAN_VERSION,
         "render_version": RENDER_VERSION,

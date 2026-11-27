@@ -172,6 +172,28 @@ const selected = computed(() => store.selectedFile);
 const ready = computed(() => Boolean(selected.value));
 const busy = computed(() => store.loading);
 
+// AI 进度会频繁触发后台刷新；只在刷新持续一小会儿时才显示标题旁的小转圈，
+// 避免列表每隔几秒闪一下。
+const showFilesRefresh = ref(false);
+let filesRefreshTimer: number | null = null;
+watch(
+  () => store.filesLoading,
+  (loading) => {
+    if (filesRefreshTimer !== null) {
+      window.clearTimeout(filesRefreshTimer);
+      filesRefreshTimer = null;
+    }
+    if (loading) {
+      filesRefreshTimer = window.setTimeout(() => {
+        showFilesRefresh.value = true;
+        filesRefreshTimer = null;
+      }, 400);
+    } else {
+      showFilesRefresh.value = false;
+    }
+  },
+);
+
 const toast = ref<{ text: string; tone: 'success' | 'error' } | null>(null);
 let toastTimer: number | null = null;
 
@@ -189,6 +211,10 @@ function showToast(text: string, tone: 'success' | 'error'): void {
 onBeforeUnmount(() => {
   if (toastTimer !== null) {
     window.clearTimeout(toastTimer);
+  }
+  if (filesRefreshTimer !== null) {
+    window.clearTimeout(filesRefreshTimer);
+    filesRefreshTimer = null;
   }
 });
 
@@ -468,7 +494,7 @@ async function printCollection(ids: string[]): Promise<void> {
           <div class="title-wrap">
             <span class="step">1</span>
             <h2>选择文件</h2>
-            <LoadingSpinner v-if="store.filesLoading && store.files.length" :size="14" label="正在刷新文件" />
+            <LoadingSpinner v-if="showFilesRefresh && store.files.length" :size="14" label="正在刷新文件" />
           </div>
           <label class="search">
             <AppIcon name="search" :size="16" />

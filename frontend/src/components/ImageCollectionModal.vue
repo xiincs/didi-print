@@ -27,6 +27,24 @@ const analyzedCount = computed(
 const attentionCount = computed(
   () => props.images.filter((image) => image.image?.needs_attention).length,
 );
+function isWorking(image: FileItem): boolean {
+  const info = image.image;
+  return (
+    info?.mode !== 'original' &&
+    (info?.ai_status === 'queued' ||
+      info?.ai_status === 'reviewing' ||
+      info?.ai_status === 'optimizing')
+  );
+}
+const workingCount = computed(
+  () => props.images.filter(isWorking).length,
+);
+const workingActivity = computed(() => {
+  const active = [...props.images]
+    .reverse()
+    .find((image) => isWorking(image) && image.image?.activity?.trim());
+  return active?.image?.activity?.trim() || 'AI 正在整理图片';
+});
 const allSelected = computed(
   () => props.images.length > 0 && selected.value.length === props.images.length,
 );
@@ -108,6 +126,10 @@ onBeforeUnmount(() => {
                 <template v-if="attentionCount">
                   · {{ attentionCount }} 张建议看看
                 </template>
+              </p>
+              <p v-if="workingCount" class="ai-progress">
+                <LoadingSpinner :size="12" label="AI 正在整理图片" />
+                还有 {{ workingCount }} 张在整理：{{ workingActivity }}
               </p>
             </div>
             <button type="button" class="icon-button" aria-label="关闭" @click="emit('close')">
@@ -220,6 +242,14 @@ onBeforeUnmount(() => {
 
 .image-summary {
   color: #3f7f62;
+}
+
+.modal-head .ai-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #2f6fd0;
 }
 
 .accept-button {

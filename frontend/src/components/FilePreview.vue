@@ -35,11 +35,21 @@ const aiWorking = computed(() => {
       aiStatus.value === 'optimizing')
   );
 });
-const aiWorkingText = computed(() =>
-  aiStatus.value === 'optimizing'
-    ? 'AI 正在整理这张图片…'
-    : 'AI 正在识别这张图片…',
+// 文件列表的进度随 WebSocket 刷新，比 report 更实时；report 作为兜底。
+const aiActivity = computed(
+  () =>
+    props.file?.image?.activity?.trim() ||
+    report.value?.activity?.trim() ||
+    '',
 );
+const aiWorkingText = computed(() => {
+  if (aiActivity.value) {
+    return `AI ${aiActivity.value}`;
+  }
+  return aiStatus.value === 'optimizing'
+    ? 'AI 正在整理这张图片'
+    : 'AI 正在识别这张图片';
+});
 
 const canAdjust = computed(() => props.allowAdjust);
 const showToggle = computed(
@@ -290,7 +300,11 @@ const actionsText = computed(() => {
     return '按原图打印';
   }
   if (current.ai_pending) {
-    return 'AI 正在识别图片…';
+    return (
+      current.activity?.trim() ||
+      props.file?.image?.activity?.trim() ||
+      'AI 正在识别图片'
+    );
   }
   if (current.verdict === 'clean') {
     return '白底黑字数字图，无需优化';
@@ -447,7 +461,6 @@ const summary = computed(() => {
         >
           <span class="ai-preview-shimmer" aria-hidden="true"></span>
           <div class="ai-preview-center">
-            <span class="ai-preview-dot" aria-hidden="true"></span>
             <strong>{{ aiWorkingText }}</strong>
             <span class="ai-preview-hint">完成后的效果会自动更新到这里</span>
           </div>
@@ -728,8 +741,10 @@ const summary = computed(() => {
 }
 
 .ai-preview-center strong {
+  max-width: min(320px, 62vw);
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.5;
   color: #2f6fd0;
 }
 
@@ -738,29 +753,9 @@ const summary = computed(() => {
   color: #7c93ab;
 }
 
-.ai-preview-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #2f7cf6;
-  animation: preview-pulse 1.2s ease-out infinite;
-}
-
 @keyframes preview-shimmer {
   to {
     transform: translateX(120%);
-  }
-}
-
-@keyframes preview-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0.35);
-  }
-  70% {
-    box-shadow: 0 0 0 8px rgba(47, 124, 246, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0);
   }
 }
 
@@ -768,10 +763,6 @@ const summary = computed(() => {
   .ai-preview-shimmer {
     animation: none;
     opacity: 0.35;
-  }
-
-  .ai-preview-dot {
-    animation: none;
   }
 }
 

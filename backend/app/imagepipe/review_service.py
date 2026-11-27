@@ -18,7 +18,7 @@ from pathlib import Path
 from openai import AsyncOpenAI
 
 from app.config import Settings
-from app.imagepipe.edit_plan import ImageAIResult
+from app.imagepipe.edit_plan import PENDING_STATUSES, ImageAIResult
 from app.imagepipe.editor_agent import ImageEditAgent, ImageEditAgentError
 from app.storage.models import FileKind, FileRecord, FileStatus
 from app.storage.repository import FileRepository
@@ -131,7 +131,12 @@ class ImageReviewService:
         with self._lock:
             if file_id in self._pending:
                 return False
-        self.files.patch_meta(file_id, image_ai=ImageAIResult.new("queued").to_dict())
+        self.files.patch_meta(
+            file_id,
+            image_ai=ImageAIResult.new(
+                "queued", "已重新加入整理队列"
+            ).to_dict(),
+        )
         self._notify(file_id)
         self._enqueue(file_id, force=True, mark=False, priority=0)
         return True
@@ -180,9 +185,14 @@ class ImageReviewService:
             if file_id in self._pending:
                 return
             self._pending.add(file_id)
-        if mark and (result is None or result.status != "queued"):
+        if mark and (
+            result is None or result.status != "queued" or not result.activity
+        ):
             self.files.patch_meta(
-                file_id, image_ai=ImageAIResult.new("queued").to_dict()
+                file_id,
+                image_ai=ImageAIResult.new(
+                    "queued", "已加入整理队列"
+                ).to_dict(),
             )
             self._notify(file_id)
         item = (priority, next(self._seq), file_id)
@@ -226,7 +236,11 @@ class ImageReviewService:
             self._save_failed(file_id, "图片文件已经不在工作区")
             return
 
-        self._save_result(file_id, ImageAIResult.new("reviewing"), notify=True)
+        self._save_result(
+            file_id,
+            ImageAIResult.new("reviewing", "正在打开图片"),
+            notify=True,
+        )
         try:
             result = await self._review_once(path, record)
             if self._should_retry(result):
@@ -301,8 +315,35 @@ class ImageReviewService:
             on_draft=lambda draft: self._save_result(
                 record.id, draft, notify=True
             ),
+            on_activity=self._activity_reporter(record.id),
             initial_plan=initial_plan,
         )
+
+    def _activity_reporter(self, file_id: str) -> Callable[[str, str], None]:
+        """把 Agent 的进度写进 image_ai 并通知前端；终态后不再接受进度。"""
+
+        def report(status: str, activity: str) -> None:
+            latest = self.files.get(file_id)
+            if latest is None or latest.kind is not FileKind.IMAGE:
+                return
+            if latest.status in _SKIPPED_FILE_STATUSES:
+                return
+            current = self.result_for(latest)
+            if current is None:
+                current = ImageAIResult.new(status, activity)
+            if current.status not in PENDING_STATUSES:
+                # 已经出结果（或被失败标记）后，迟到的进度不能把卡片改回“整理中”。
+                return
+            # 整理阶段比识别阶段更靠后，避免 classify 进度把状态降级。
+            if current.status == "optimizing" and status == "reviewing":
+                status = "optimizing"
+            if current.status == status and current.activity == activity:
+                return
+            current.status = status
+            current.activity = activity[:80]
+            self._save_result(file_id, current, notify=True)
+
+        return report
 
     def _should_retry(self, result: ImageAIResult) -> bool:
         if not self.settings.image.ai_retry_incomplete:
@@ -324,6 +365,9 @@ class ImageReviewService:
         record = self.files.get(file_id)
         if record is None:
             return
+        # 终态/失败后清除进度，卡片不再显示“正在…”。
+        if result.status not in PENDING_STATUSES:
+            result.activity = ""
         self.files.patch_meta(file_id, image_ai=result.to_dict())
         page_count = 1
         if result.verdict == "printable" or result.status == "optimizing" and result.plan is not None:

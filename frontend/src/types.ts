@@ -29,6 +29,8 @@ export interface ImageSummary {
   summary: string;
   revision: string;
   ai_status: ImageAIStatus;
+  // 后台 Agent 当前正在做什么；处理完成后为空。
+  activity: string;
   verdict: ImageVerdict | null;
   reason: string;
   warnings: string[];
@@ -80,6 +82,8 @@ export interface ImageReport {
     rotation: number;
   };
   ai_status: ImageAIStatus;
+  // 后台 Agent 当前正在做什么；处理完成后为空。
+  activity: string;
   verdict: ImageVerdict | null;
   reason: string;
   summary: string;

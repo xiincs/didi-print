@@ -334,3 +334,14 @@ def test_crop_edge_stats_reports_local_edge(tmp_path) -> None:
     suggested = suggest_corners_from_stats(plan, list(stats.values()))
     assert suggested is not None
     assert suggested[1][0] > 0.88
+
+
+def test_revision_ignores_activity() -> None:
+    """进度文案每分钟都会变，但不能让预览缓存/前端刷新跟着抖动。"""
+    ai = ImageAIResult(
+        status="optimizing", verdict="printable", activity="正在裁剪纸边…"
+    )
+    first = ai_revision("abc", {"image_ai": ai.to_dict()})
+    ai.activity = "正在增强清晰度…"
+    second = ai_revision("abc", {"image_ai": ai.to_dict()})
+    assert first == second

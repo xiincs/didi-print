@@ -41,9 +41,20 @@ const aiWorking = computed(() => {
   );
 });
 
-const aiWorkingText = computed(() =>
-  props.file.image?.ai_status === 'optimizing' ? 'AI 整理中' : 'AI 识别中',
-);
+const aiWorkingText = computed(() => {
+  const image = props.file.image;
+  if (!image) {
+    return '';
+  }
+  const activity = image.activity?.trim();
+  if (activity) {
+    return `AI ${activity}`;
+  }
+  if (image.ai_status === 'queued') {
+    return 'AI 排队等待整理';
+  }
+  return image.ai_status === 'optimizing' ? 'AI 整理中' : 'AI 识别中';
+});
 
 const sizeText = computed(() => {
   const pages = props.file.pages ? `${props.file.pages} 页 · ` : '';
@@ -91,12 +102,9 @@ const aiLabel = computed(() =>
         class="kind-icon"
       />
       <span v-else class="file-badge">文件</span>
-      <span v-if="aiWorking" class="ai-skeleton" aria-hidden="true">
-        <span class="ai-shimmer"></span>
-        <span class="ai-pill">
-          <span class="ai-pulse"></span>
-          {{ aiWorkingText }}
-        </span>
+      <span v-if="aiWorking" class="ai-skeleton">
+        <span class="ai-shimmer" aria-hidden="true"></span>
+        <span class="ai-caption">{{ aiWorkingText }}</span>
       </span>
     </span>
     <span class="name" :title="props.file.name">{{ props.file.name }}</span>
@@ -237,28 +245,26 @@ const aiLabel = computed(() =>
   animation: ai-card-shimmer 1.7s ease-in-out infinite;
 }
 
-.ai-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #2f6fd0;
-  font-size: 10.5px;
+.ai-caption {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  left: 6px;
+  z-index: 2;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: #164d8c;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 1.5;
-  white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(47, 124, 246, 0.18);
-}
-
-.ai-pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #2f7cf6;
-  animation: ai-card-pulse 1.2s ease-out infinite;
+  line-height: 1.4;
+  text-align: left;
+  text-shadow:
+    0 1px 2px rgba(255, 255, 255, 0.98),
+    0 0 5px rgba(255, 255, 255, 0.95),
+    0 1px 10px rgba(255, 255, 255, 0.8);
+  word-break: break-word;
 }
 
 @keyframes ai-card-shimmer {
@@ -267,26 +273,10 @@ const aiLabel = computed(() =>
   }
 }
 
-@keyframes ai-card-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0.35);
-  }
-  70% {
-    box-shadow: 0 0 0 7px rgba(47, 124, 246, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .ai-shimmer {
     animation: none;
     opacity: 0.35;
-  }
-
-  .ai-pulse {
-    animation: none;
   }
 }
 

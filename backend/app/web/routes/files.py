@@ -412,11 +412,16 @@ def _build_image_report(
         # queued/reviewing/optimizing 且暂时没有质量提示时，明确显示“还在整理”，
         # 避免前端把“没有问题”误显示成可以直接打印。
         if pending and not issues:
+            activity = ai.activity if ai is not None else ""
             issues.append(
                 ImageIssueOut(
                     code="ai_pending",
                     severity="notice",
-                    message="AI 正在识别/整理图片，完成后会自动更新预览和页数。",
+                    message=(
+                        f"AI 正在整理：{activity}"
+                        if activity
+                        else "AI 正在识别/整理图片，完成后会自动更新预览和页数。"
+                    ),
                 )
             )
 
@@ -430,7 +435,17 @@ def _build_image_report(
     elif effective.manual_override:
         summary = " · ".join(effective.actions)
     elif ai is not None:
-        summary = ai.summary or " · ".join(effective.actions)
+        if ai.status in {"queued", "reviewing", "optimizing"}:
+            if ai.activity:
+                summary = ai.activity
+            elif ai.status == "queued":
+                summary = "排队等待整理"
+            elif ai.status == "optimizing":
+                summary = "AI 整理中"
+            else:
+                summary = "AI 识别中"
+        else:
+            summary = ai.summary or " · ".join(effective.actions)
     actions = effective.actions
 
     return ImageReportOut(
@@ -467,6 +482,7 @@ def _build_image_report(
             "rotation": 0,
         },
         ai_status=status,
+        activity=ai.activity if ai is not None else "",
         verdict=verdict,
         reason=ai.reason if ai is not None else "",
         summary=summary,

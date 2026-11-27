@@ -70,7 +70,7 @@ def test_ai_review_filters_other_images(settings) -> None:
                 "p1",
                 kind=FileKind.IMAGE,
                 minute=5,
-                ai=ImageAIResult(status="queued"),
+                ai=ImageAIResult(status="queued", activity="正在打开图片"),
             ),
             _record("d1", kind=FileKind.PDF, minute=0),
         ):
@@ -101,6 +101,8 @@ def test_ai_review_filters_other_images(settings) -> None:
         assert by_id["c1"]["image"]["verdict"] == "clean"
         assert by_id["p1"]["image"]["analyzed"] is False
         assert by_id["p1"]["image"]["ai_status"] == "queued"
+        # 首页用它显示 Agent 当前正在做什么。
+        assert by_id["p1"]["image"]["activity"] == "正在打开图片"
 
         # Agent 的“打印最新”视图也不能看到非学习内容。
         agent_ids = {record.id for record in runtime.agent_service.files.list_recent(50)}

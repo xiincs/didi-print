@@ -29,6 +29,8 @@ class ImageSummaryOut(BaseModel):
     revision: str = ""
     # 图片 AI 分类/整理状态；前端据此显示“识别中/无需优化/非学习内容”等。
     ai_status: str = "queued"
+    # 后台 Agent 正在做什么（“正在裁掉纸边外的背景…”），处理完成后为空。
+    activity: str = ""
     verdict: str | None = None
     reason: str = ""
     warnings: list[str] = Field(default_factory=list)
@@ -69,7 +71,16 @@ class FileOut(BaseModel):
             elif effective.manual_override:
                 summary = " · ".join(effective.actions)
             elif ai is None:
-                summary = "AI 识别中…" if review_enabled else "AI 识别未启用，按原图打印"
+                summary = "AI 识别中" if review_enabled else "AI 识别未启用，按原图打印"
+            elif status in {"queued", "reviewing", "optimizing"}:
+                if ai.activity:
+                    summary = ai.activity
+                elif status == "queued":
+                    summary = "排队等待整理"
+                elif status == "optimizing":
+                    summary = "AI 整理中"
+                else:
+                    summary = "AI 识别中"
             elif verdict == "other":
                 summary = "非学习内容"
             elif verdict == "clean":
@@ -104,6 +115,7 @@ class FileOut(BaseModel):
                 summary=summary,
                 revision=ai_revision(record.sha256, record.meta),
                 ai_status=status,
+                activity=ai.activity if ai is not None else "",
                 verdict=verdict,
                 reason=ai.reason if ai is not None else "",
                 warnings=warnings,
@@ -154,6 +166,8 @@ class ImageReportOut(BaseModel):
     suggested: dict[str, Any] = Field(default_factory=dict)
     # Agent 分类与整理状态。
     ai_status: str = "queued"
+    # 当前这一步在做什么；完成后为空。
+    activity: str = ""
     verdict: str | None = None
     reason: str = ""
     summary: str = ""
