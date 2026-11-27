@@ -20,7 +20,7 @@ from app.content.models import (
     TitleDesign,
 )
 
-WECHAT_TEXT_TITLE = "微信文字"
+WECHAT_TEXT_TITLE = "作业"
 # CustomDocument.blocks 的上限是 120；留一点余量。
 _MAX_BLOCKS = 110
 
@@ -34,7 +34,7 @@ def build_wechat_text_document(
     *,
     max_chars: int = 10000,
 ) -> CustomDocument:
-    """生成“微信文字”文档；空白段落只用于分隔，不进入正文。"""
+    """纯文本兜底文档（模型不可用时）；空白段落只用于分隔，不进入正文。"""
     normalized = (
         text.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿").strip()
     )

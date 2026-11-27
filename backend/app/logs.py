@@ -61,6 +61,21 @@ def setup_logging(settings: Settings) -> None:
     root.addHandler(file_handler)
     root.addHandler(console)
 
+    # 微信读取专用结构化 trace（JSON Lines，每次点击一个 run_id）。
+    trace_logger = logging.getLogger("app.desktop.wechat_trace")
+    if not getattr(trace_logger, "_didi_trace_configured", False):
+        trace_logger.setLevel(logging.INFO)
+        trace_logger.propagate = False
+        trace_handler = RotatingFileHandler(
+            settings.log_path / "wechat-agent.jsonl",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        trace_handler.setFormatter(logging.Formatter("%(message)s"))
+        trace_logger.addHandler(trace_handler)
+        trace_logger._didi_trace_configured = True  # type: ignore[attr-defined]
+
     # 第三方库的 DEBUG 日志噪声过大。
     logging.getLogger("watchdog").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)

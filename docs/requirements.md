@@ -574,7 +574,7 @@ sequenceDiagram
 
 **链路**
 
-手机微信转发文字 → 文件传输助手 → 电脑微信同步显示 → 定制打印页按钮 → Agent 调用现有桌面自动化/computer use 技能 → 右键最后一条消息 → 点“复制” → 读取剪贴板 → 本地生成 CustomDocument → 预览 → 打印。
+手机微信转发文字 → 文件传输助手 → 电脑微信同步显示 → 定制打印页按钮 → 桌面 Agent 复制最后一条原文 → 原文直接作为提示词交给现有定制打印 Agent → 生成 CustomDocument → 预览 → 打印。
 
 **触发方式**
 
@@ -582,20 +582,26 @@ sequenceDiagram
 - 聊天中输入“获取文件传输助手内容 / 打印文件传输助手里的作业”也触发同一流程；
 - 只在 PC 本机可用，手机/局域网页面不触发桌面自动化。
 
-**Agent 步骤（只说明步骤，不新写自定义技能）**
+**主路径：LLM computer-use Agent（v0.7）**
 
-1. 调用内置桌面 skill 的 `list_windows` 找已打开的微信窗口；微信已开机自启，**不得启动第二个微信实例**，窗口未打开/已最小化到托盘时提示家人手动打开。
-2. 确认/引导家人打开“文件传输助手”，并让老师文字是最后一条。
-3. 用 skill 的 `activate_window` 激活已有微信窗口，右键消息区最后一条消息。
-4. 用 skill 的 `screenshot`/`zoom` 查看右键菜单，确认有“复制”后点击；不盲点“打开/另存为”等项。
-5. 读取剪贴板；复制前记录剪贴板序列号，复制后等序列号变化，避免读到旧内容。
-6. 仅当剪贴板含 `CF_UNICODETEXT` 且非空时继续；图片/文件/语音/聊天记录/复制失败 → 中文提示，不打印。
-7. 用 skill 的 `mouse_move` 和 `activate_window` 恢复鼠标位置和原前台窗口。
+- 点击按钮后，DeepSeek 模型进入 **tool-calling 循环**：每轮看窗口列表、OCR 文字（带屏幕坐标）和截图，自己决定下一步；**没有写死的步骤顺序**。窗口最小化、微信没启动、会话不对、菜单点错、剪贴板为空，都由模型观察后自己纠正。
+- 暴露给模型的桌面工具：`list_windows`、`open_application`、`activate_window`、`read_screen_text`（本地 OCR）、`screenshot`、`zoom`、`click`、`scroll`、`key`、`type`、`read_clipboard`、`wait`、`finish`。所有动作仍由内置 `computer-use-mcp` skill 执行。
+- 代码硬拦截（不依赖模型自觉）：`type` 只允许“文件传输助手”；`key` 只允许 Escape / Ctrl+F，**禁止 Enter**；菜单打开时左键只允许“复制”；`open_application` 只允许微信；点击/滚动必须在微信窗口内；`finish` 后再次校验剪贴板序列号，避免返回旧内容。
+- 模型不可用（未配置密钥、余额不足、断网、超时）时，自动回退到下面的本地确定性兜底，按钮仍可用。
+- 隐私：Agent 决策需要把当前微信窗口的可见文字（必要时加截图）发送给 DeepSeek；不发送消息、不删除/修改、不读数据库、不持续监听。文案正文仍由剪贴板原样取得，模型不生成/不改写正文。
+
+**本地兜底（模型不可用时）**
+
+1. `list_windows` 找微信窗口；进程存在但窗口隐藏到托盘时，优先发微信自己的 `Ctrl+Alt+W` 快捷键恢复；失败再用 pywin32 `ShowWindowAsync` 唤出（**绝不重新执行 exe**，避免第二个登录窗口）；只有 psutil 完全找不到微信进程时才启动第一个实例。
+2. 整窗 OCR 确认/进入「文件传输助手」；列表没有就用 Ctrl+F 搜索并点击结果（绝不按 Enter）。
+3. 激活窗口，滚到聊天底部；OCR 定位最后一条文字并右键。
+4. OCR 校验菜单，只点“复制”；读取剪贴板并校验序列号变化。
+5. 结束后恢复鼠标位置和原前台窗口。
 
 **内置 skill 实现说明（2026-11-27）**
 
-- **不引入 Claude Code / Codex / 外部 Node**：`@zavora-ai/computer-use-mcp`（MIT）作为安装包内置资源（`vendor/desktop-skill`）随应用分发，由 Electron 自带 Node 以 loopback HTTP MCP server 启动；Python 后端只做确定性步骤编排（不调用 LLM，断网可用）。
-- 所有桌面动作都通过该 skill 的 MCP 工具完成：`list_windows`、`activate_window`、`click`（右键/左键）、`screenshot`、`zoom`、`read_clipboard`、`cursor_position`、`mouse_move`、`key`（仅 Escape）；应用不自己 Inject 输入，也不调用 `open_application`。
+- **不引入 Claude Code / Codex / 外部 Node**：`@zavora-ai/computer-use-mcp`（MIT）作为安装包内置资源（`vendor/desktop-skill`）随应用分发，由 Electron 自带 Node 以 loopback HTTP MCP server 启动。
+- 所有桌面动作都通过该 skill 的 MCP 工具完成：`list_windows`、`activate_window`/`activate_app`、`open_application`（仅恢复/启动微信）、`click`（右键/左键）、`type`（仅搜索框输入「文件传输助手」）、`screenshot`、`zoom`、`read_clipboard`、`cursor_position`、`mouse_move`、`scroll`、`key`（Escape / Ctrl+F）；应用不自己 Inject 输入。
 - 微信 4.x（Weixin.exe，窗口类 `Qt51514QWindowIcon`）是自绘 UI，UIA 树只暴露顶层窗口和渲染子窗口，**没有消息/菜单元素**，因此从聊天区底部向上按坐标右键；菜单出现后用 **Windows 自带 OCR 只校验菜单项文字**（不识别作业内容），确认“复制”才点击；出现“打开/另存为/播放/转文字”等非文字项立即停止。
 - 复制前后校验剪贴板序列号；结束后恢复鼠标位置与原前台窗口。skill 的启动、MCP 工具调用、窗口读取已实测；完整“右键最后一条 → 复制 → 预览”仍需在真实微信窗口打开时回归。
 - 仍待真机回归：图片/文件/语音/聊天记录作为最后一条的提示、125%/150% 缩放、多显示器、深色模式、微信 3.x。
@@ -603,9 +609,11 @@ sequenceDiagram
 
 **排版**
 
-- 文本不改写、不补答案、不联网；标题“微信文字”，正文原样；
-- 本地切成段落/编号列表，使用现有 `CustomDocument → Edge PDF → print`；
-- 不经过 LLM 生成正文；后续“字大一点”等修改仍走现有定制打印对话。
+- 微信原文读取后，直接作为提示词交给现有定制打印 Agent（和聊天里的“定制打印”完全同一条流程），由它生成 CustomDocument；
+- 不再使用“微信文字”专用排版模板；标题和版式由定制打印 Agent 根据原文生成；
+- 桌面操作 Agent 只负责把原文复制到剪贴板；排版由定制打印 Agent 完成；
+- 复制完成后自动最小化微信并把焦点切回打印助手；
+- 后续“字大一点”等修改仍走现有定制打印对话。
 
 **约束**
 
@@ -616,6 +624,8 @@ sequenceDiagram
 - 剪贴板会被本次复制内容覆盖，读取期间提醒家人不要操作鼠标键盘；
 - 桌面动作由内置 `computer-use-mcp` skill 完成；微信 4.x 的 UIA 树为空，元素查找不可用，按坐标 + 菜单 OCR 校验是当前可行路径；升级微信后需重新验证菜单/布局。
 - 安装包需要内置约 30MB 的桌面 skill 与 win32 原生模块；开发/打包前执行 `npm run prepare:desktop-skill`。
+- 主路径依赖 DeepSeek 在线且有余额；失败会自动回退本地步骤。把 `wechat.desktop_read.use_llm_agent` 设为 `false` 可完全关闭 LLM 路径。
+- 隐私：LLM 路径会把当前微信窗口的可见文字（必要时截图）发送给 DeepSeek 用于决策；不接受时关闭 `use_llm_agent`。
 
 ### 5.2 图片处理流水线
 

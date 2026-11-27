@@ -155,7 +155,7 @@ Remove-Item -Recurse -Force backend\data
 | 演示数据/模拟打印脚本 | 可用 | `scripts/seed-demo.py`、`scripts/mock-print-demo.py` |
 | PyInstaller + electron-builder 打包 | 已实测；`npm run dist` 产出 NSIS 安装包与免安装版，双击自动拉起后端 | `scripts/build-backend.ps1`、`electron-builder.yml` |
 | Windows/SumatraPDF + HP M1005 真机打印 | 2026-11-26 已验收：USB001、A4/黑白/无自动双面；首页直打、队列清空→`completed`、WS `print.updated` 均通过 | `printing/windows.py`、`printing/service.py` |
-| **文件传输助手纯文本获取（v0.6/J9）** | 内置 `computer-use-mcp` skill + 应用内确定性 Agent：找已打开的微信窗口 → 底部向上右键 → OCR 仅校验菜单“复制” → 点击 → 剪贴板序列号变化 → 「微信文字」预览。skill 启动/工具调用/窗口读取已实测；完整复制待真机回归。不依赖 Claude Code/Codex/LLM/联网，不启动第二个微信 | `desktop/wechat_text.py`、`content/wechat_text.py`、`web/routes/content.py`、`ContentView.vue`、`electron/desktop-skill/` |
+| **文件传输助手纯文本获取（v0.7/J9）** | 内置 `computer-use-mcp` skill + **DeepSeek computer-use Agent 主路径**：模型自己看窗口/OCR/截图，自己决定恢复窗口、进入会话、滚动、右键、点“复制”、读剪贴板并纠错；复制完成后最小化微信并切回打印助手。原文直接作为提示词交给现有定制打印 Agent 排版（不再用“微信文字”模板）。模型不可用时回退本地确定性步骤。skill 启动/工具调用/窗口读取已实测；完整复制待真机回归。不启动第二个微信 | `desktop/wechat_agent.py`、`desktop/wechat_text.py`、`content/wechat_text.py`、`web/routes/content.py`、`ContentView.vue`、`electron/desktop-skill/` |
 
 ### 2.2 明确未完成（不要误判为 bug）
 
@@ -168,7 +168,7 @@ Remove-Item -Recurse -Force backend\data
 7. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
 8. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
 9. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
-10. **文件传输助手纯文本：内置 skill 已接入，完整复制待真机回归**。桌面动作由随安装包内置的 `computer-use-mcp` skill 完成；微信 4.x 自绘 UI 的 UIA 树为空，因此按窗口坐标右键 + 截图，Windows OCR 只校验菜单文字（依赖系统中文 OCR 语言包）。图片/文件/语音/聊天记录作为最后一条、125%/150% 缩放、多显示器、深色模式、微信 3.x 尚未逐项回归；微信必须已打开且不能最小化到托盘。
+10. **文件传输助手纯文本：内置 skill 已接入，完整复制待真机回归**。桌面动作由随安装包内置的 `computer-use-mcp` skill 完成；微信 4.x 自绘 UI 的 UIA 树为空，因此按窗口坐标右键 + 截图，Windows OCR 只校验菜单文字（依赖系统中文 OCR 语言包）。图片/文件/语音/聊天记录作为最后一条、125%/150% 缩放、多显示器、深色模式、微信 3.x 尚未逐项回归；窗口最小化/未启动会自动恢复或启动，登录页需要家人扫码。
 
 ---
 
@@ -301,7 +301,10 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 在聊天框输入“获取文件传输助手内容”也触发同一流程，并返回原文
 - [ ] 最后一条换成图片/文件/语音/聊天记录：给出“最后一条不是纯文字”中文提示，不点“打开/另存为”，不打印
 - [ ] 手机或局域网地址访问 `/content` 不显示该按钮；直接请求接口返回 403
-- [ ] 微信已开机自启：**先手动打开微信的「文件传输助手」窗口，不要最小化到托盘**；代码不会调用 `open_application`，绝不启动第二个微信实例；窗口未打开时给出中文提示；结束后鼠标位置与前台窗口恢复
+- [ ] 微信最小化到托盘时点「开始读取」：LLM Agent 自己观察窗口列表，决定恢复/启动微信、进入「文件传输助手」、右键最后一条并点“复制”；登录页会提示扫码；结束后鼠标位置与前台窗口恢复
+- [ ] DeepSeek 余额/网络正常时，Agent 全程无需家人操作；余额不足/断网时自动回退本地步骤，并给出真实原因
+- [ ] 微信只在系统托盘、桌面上没有窗口时：Agent 通过 psutil 看到 Weixin.exe 进程，优先发微信自己的 `Ctrl+Alt+W` 恢复；失败再用 pywin32 `ShowWindowAsync` 唤出已有窗口；**绝不重新执行 exe**（避免第二个无法登录的微信窗口）；界面实时显示每一步进度和已等待秒数
+- [ ] 读取期间界面不再像卡死：WebSocket 推送 `wechat.capture.progress`，显示“正在查看微信窗口/唤醒微信/识别文字/右键/复制/生成预览”
 - [ ] 内置 skill 已安装：`vendor/desktop-skill/node_modules/@zavora-ai/computer-use-mcp` 存在；开发机执行过 `npm run prepare:desktop-skill`
 - [ ] 对照日志确认桌面动作来自 MCP skill（`app.desktop.wechat_text` 只做编排），不是 pywin32 自带点击
 - [ ] 125%/150% 缩放、多显示器、深色模式下重试；微信升级后按同一清单回归

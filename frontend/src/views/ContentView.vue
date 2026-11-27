@@ -36,6 +36,8 @@ const warnings = ref<string[]>([]);
 // 文件传输助手纯文本：只允许电脑本机页面触发桌面自动化。
 const showWechatConfirm = ref(false);
 const capturingWechat = ref(false);
+const captureSeconds = ref(0);
+let captureTimer: number | null = null;
 const wechatError = ref('');
 const wechatText = ref('');
 const wechatCharCount = ref(0);
@@ -172,6 +174,14 @@ async function captureWechat(): Promise<void> {
   error.value = '';
   printMessage.value = '';
   printError.value = '';
+  store.wechatProgress = '正在启动自动操作 Agent…';
+  captureSeconds.value = 0;
+  if (captureTimer !== null) {
+    window.clearInterval(captureTimer);
+  }
+  captureTimer = window.setInterval(() => {
+    captureSeconds.value += 1;
+  }, 1000);
   try {
     const result = await api.captureWechatText();
     document.value = result.document;
@@ -196,6 +206,11 @@ async function captureWechat(): Promise<void> {
     wechatError.value = describeError(value);
   } finally {
     capturingWechat.value = false;
+    store.wechatProgress = '';
+    if (captureTimer !== null) {
+      window.clearInterval(captureTimer);
+      captureTimer = null;
+    }
   }
 }
 
@@ -478,15 +493,27 @@ async function printIt(): Promise<void> {
         >
           <h2 id="wechat-dialog-title">从文件传输助手读取文字</h2>
           <ol>
-            <li>打开电脑微信的「文件传输助手」窗口，不要最小化到托盘。</li>
+            <li>
+              点“开始读取”后，内置 Agent 会自己看屏幕、决定每一步操作：
+              恢复或打开电脑微信、进入「文件传输助手」、定位最后一条并复制。
+            </li>
+            <li>
+              如果微信停在登录页，请先用手机扫码登录；登录后 Agent 会继续。
+            </li>
             <li>确认老师发的文字是最后一条；多条请合并成一条或分次获取。</li>
             <li>
-              点“开始读取”后约 10–20 秒内不要动鼠标和键盘；内置 Agent
-              会通过桌面自动化 skill 看屏幕并点击「复制」。
+              读取期间不要动鼠标和键盘；Agent 可能需要 1–3 分钟。
             </li>
           </ol>
           <p class="wechat-dialog-tip">
             只会复制最后一条消息，不发送、不修改、不删除任何消息。
+          </p>
+          <p v-if="capturingWechat" class="wechat-progress">
+            <span class="wechat-progress-dot"></span>
+            <span class="wechat-progress-text">
+              {{ store.wechatProgress || 'Agent 正在操作电脑…' }}
+            </span>
+            <span class="wechat-progress-timer">已等待 {{ captureSeconds }} 秒</span>
           </p>
           <p v-if="wechatError" class="error">{{ wechatError }}</p>
           <div class="wechat-dialog-actions">
@@ -841,6 +868,50 @@ async function printIt(): Promise<void> {
 
 .wechat-dialog .error {
   margin-top: 10px;
+}
+
+.wechat-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #eef5fc;
+  color: #2f5f8f;
+  font-size: 12.5px;
+}
+
+.wechat-progress-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3b82c4;
+  animation: wechat-pulse 1.1s ease-in-out infinite;
+}
+
+.wechat-progress-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wechat-progress-timer {
+  flex: 0 0 auto;
+  color: #7d98b4;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes wechat-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .wechat-dialog-actions {

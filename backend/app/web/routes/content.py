@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,7 +16,7 @@ from app.content.custom import CustomContentError
 from app.content.models import CustomDocument
 from app.content.search import SearchUnavailable
 from app.content.studio import ContentError
-from app.content.wechat_text import WechatTextBuildError, build_wechat_text_document
+from app.desktop.trace import WechatTrace
 from app.desktop.wechat_text import WechatTextError
 from app.renderer.edge_pdf import RenderError
 from app.runtime import AppRuntime
@@ -92,26 +93,67 @@ async def _capture_wechat_text(
     if _capture_lock.locked():
         raise HTTPException(status_code=409, detail="正在读取微信内容，请稍候再试。")
 
+    async def progress(message: str) -> None:
+        trace.event("progress", message=message)
+        await runtime.events.publish(
+            {"type": "wechat.capture.progress", "message": message}
+        )
+
+    trace = WechatTrace(source="wechat-capture")
+    trace.event(
+        "request_start",
+        client=host,
+        use_llm_agent=runtime.settings.wechat.desktop_read.use_llm_agent,
+        model=runtime.settings.agent.model,
+    )
+
     async with _capture_lock:
         try:
-            text = await runtime.wechat_text_reader.capture_last_message()
+            text = await runtime.wechat_text_reader.capture_last_message(
+                progress=progress, trace=trace
+            )
         except WechatTextError as exc:
+            trace.event("capture_error", error=str(exc))
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception:
             logger.exception("读取文件传输助手失败")
+            trace.event("capture_exception")
             raise HTTPException(
                 status_code=500,
                 detail="读取微信内容时出错了，请重试；如果反复失败，请确认微信已打开。",
             ) from None
+        trace.event("capture_done", chars=len(text))
+        await progress("正在交给定制打印 Agent 处理…")
+        layout_started = time.perf_counter()
         try:
-            document = build_wechat_text_document(
-                text,
-                max_chars=runtime.settings.wechat.desktop_read.max_text_chars,
+            # 和聊天里的“定制打印”完全同一条流程：微信原文直接作为提示词。
+            draft = await runtime.custom_content_agent.generate(text)
+        except CustomContentError as exc:
+            trace.event(
+                "layout_error",
+                duration_ms=round(
+                    (time.perf_counter() - layout_started) * 1000, 1
+                ),
+                error=str(exc),
             )
-        except WechatTextBuildError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        document = draft.document
+        trace.event(
+            "layout_done",
+            duration_ms=round((time.perf_counter() - layout_started) * 1000, 1),
+            title=document.title,
+            blocks=len(document.blocks),
+        )
 
+    await progress("正在生成预览…")
+    render_started = time.perf_counter()
     rendered = await _render_custom_document(runtime, document)
+    trace.event(
+        "render_done",
+        duration_ms=round((time.perf_counter() - render_started) * 1000, 1),
+        render_id=rendered.render_id,
+    )
+    trace.event("request_done", total_ms=trace.elapsed_ms())
     return text, document, rendered
 
 

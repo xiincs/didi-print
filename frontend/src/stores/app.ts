@@ -42,6 +42,7 @@ export const useAppStore = defineStore('app', {
     jobsLoading: false,
     initialized: false,
     connected: false,
+    wechatProgress: '',
     error: '',
     sessionId: localStorage.getItem('didi.session') || 'pc-default',
   }),
@@ -322,8 +323,13 @@ export const useAppStore = defineStore('app', {
       };
       socket.onmessage = (event) => {
         try {
-          const payload = JSON.parse(event.data as string) as { type?: string };
-          if (payload.type === 'file.ingested') {
+          const payload = JSON.parse(event.data as string) as {
+            type?: string;
+            message?: string;
+          };
+          if (payload.type === 'wechat.capture.progress') {
+            this.wechatProgress = payload.message || '';
+          } else if (payload.type === 'file.ingested') {
             if (fileRefreshTimer !== null) {
               window.clearTimeout(fileRefreshTimer);
             }
