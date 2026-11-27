@@ -102,10 +102,16 @@ function ensureAutoStart(): void {
   }
 }
 
-function startBackend(): void {
+async function startBackend(): Promise<void> {
   const target = resolveBackendCommand();
   if (target === null) {
     console.log('[didi] 跳过后端启动（DIDI_PRINT_SKIP_BACKEND=1）');
+    return;
+  }
+  // 上一次 Electron 异常退出时，它拉起的后端可能还活着并占着端口。
+  // 先探测一下，能连上就直接复用，避免再拉一个绑定失败、又误报“服务已停止”。
+  if (await checkHealth()) {
+    console.log('[didi] 检测到已有后端在运行，复用现有服务');
     return;
   }
   if (!fs.existsSync(target.command)) {
@@ -159,12 +165,24 @@ function startBackend(): void {
     console.log(`[didi] 后端退出 code=${code} signal=${signal}`);
     backendProcess = null;
     hideOverlayWindows();
-    if (!quitting) {
+    if (quitting) {
+      return;
+    }
+    // 端口被别的后端占着时，新进程会绑定失败并退出；只要 /healthz 还能
+    // 访问，就说明打印助手仍在正常工作，不应该弹“服务已停止”。
+    void checkHealth().then((healthy) => {
+      if (quitting) {
+        return;
+      }
+      if (healthy) {
+        console.log('[didi] 已有其他后端在运行，忽略本次退出');
+        return;
+      }
       dialog.showErrorBox(
         '打印助手已停止',
         '后台服务意外退出。请重新打开“滴滴打印”；如果反复出现，请查看日志。',
       );
-    }
+    });
   });
 }
 
@@ -629,7 +647,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     ensureAutoStart();
-    startBackend();
+    await startBackend();
     setupOverlayWindows();
     const backendReady = await waitForHealth();
     await createWindow(backendReady);
