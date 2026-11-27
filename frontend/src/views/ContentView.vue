@@ -553,9 +553,6 @@ async function printIt(): Promise<void> {
           aria-labelledby="wechat-dialog-title"
         >
           <h2 id="wechat-dialog-title">从文件传输助手读取最后一条文字</h2>
-          <p class="wechat-dialog-emphasis">
-            只读取「文件传输助手」的<strong>最后一条</strong>消息，更早的消息不会被读取。
-          </p>
           <ol>
             <li>
               点“开始读取”后，内置 AI 会自己看屏幕、决定每一步操作：
@@ -564,7 +561,7 @@ async function printIt(): Promise<void> {
             <li>
               如果微信停在登录页，请先用手机扫码登录；登录后 AI 会继续。
             </li>
-            <li>确认老师发的文字是<strong>最后一条</strong>；多条请合并成一条或分次获取。</li>
+            <li>确认老师发的文字是最后一条；多条请合并成一条或分次获取。</li>
             <li>
               读取期间不要动鼠标和键盘；AI 可能需要 1–3 分钟。
               开始后屏幕边缘会出现蓝色光效，表示电脑正在被 AI 接管。
@@ -902,22 +899,6 @@ async function printIt(): Promise<void> {
   margin: 0 0 12px;
   font-size: 19px;
   color: #143253;
-}
-
-.wechat-dialog-emphasis {
-  margin: 0 0 12px;
-  padding: 9px 12px;
-  border: 1px solid #f2d9a8;
-  border-radius: 8px;
-  background: #fff8e8;
-  color: #8a5a12;
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.6;
-}
-
-.wechat-dialog-emphasis strong {
-  color: #c4541c;
 }
 
 .wechat-dialog ol {
