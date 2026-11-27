@@ -42,19 +42,12 @@ const capturingWechat = ref(false);
 const captureSeconds = ref(0);
 let captureTimer: number | null = null;
 const wechatError = ref('');
-const wechatText = ref('');
-const wechatCharCount = ref(0);
-const showWechatTextBody = ref(false);
 
 const canReadWechat = computed(() => {
   const host = window.location.hostname;
   return (
     Boolean(window.didiDesktop) || host === '127.0.0.1' || host === 'localhost'
   );
-});
-const wechatSnippet = computed(() => {
-  const text = wechatText.value;
-  return text.length <= 180 ? text : `${text.slice(0, 180)}…`;
 });
 
 const printOptions = ref<PrintOptions>({
@@ -158,11 +151,6 @@ async function send(text?: string): Promise<void> {
       page_range: null,
       reverse_order: false,
     };
-    if (result.wechat_text) {
-      wechatText.value = result.wechat_text;
-      wechatCharCount.value = result.wechat_char_count ?? result.wechat_text.length;
-      showWechatTextBody.value = false;
-    }
     messages.value.push({
       role: 'assistant',
       content: result.reply || '已更新文档，请在右侧预览。',
@@ -185,9 +173,6 @@ function restart(): void {
   printMessage.value = '';
   printError.value = '';
   input.value = '';
-  wechatText.value = '';
-  wechatCharCount.value = 0;
-  showWechatTextBody.value = false;
   wechatError.value = '';
   showWechatConfirm.value = false;
   pagePickerOpen.value = false;
@@ -244,9 +229,6 @@ async function captureWechat(): Promise<void> {
       page_range: null,
       reverse_order: false,
     };
-    wechatText.value = result.text;
-    wechatCharCount.value = result.char_count;
-    showWechatTextBody.value = false;
     messages.value.push({
       role: 'assistant',
       content: `已读取文件传输助手最后一条（${result.char_count} 字），请预览；满意后点“打印这份”。`,
@@ -426,25 +408,6 @@ async function printIt(): Promise<void> {
         </div>
 
         <p v-if="error" class="error">{{ error }}</p>
-
-        <section v-if="wechatText" class="wechat-source">
-          <header class="wechat-source-head">
-            <div class="wechat-source-title">
-              <AppIcon name="file" :size="15" />
-              <strong>文件传输助手 · 最后一条</strong>
-              <span class="wechat-source-count">{{ wechatCharCount }} 字</span>
-            </div>
-            <button
-              type="button"
-              class="link-button"
-              @click="showWechatTextBody = !showWechatTextBody"
-            >
-              {{ showWechatTextBody ? '收起原文' : '查看原文' }}
-            </button>
-          </header>
-          <p v-if="!showWechatTextBody" class="wechat-source-snippet">{{ wechatSnippet }}</p>
-          <pre v-else class="wechat-source-body">{{ wechatText }}</pre>
-        </section>
 
         <div class="composer">
           <textarea ref="inputEl" v-model="input" rows="2" :maxlength="maxInputLength"
@@ -797,81 +760,6 @@ async function printIt(): Promise<void> {
   font-size: 11.5px;
   color: #6d8cab;
   line-height: 1.5;
-}
-
-.wechat-source {
-  border: 1px solid #dbe9f8;
-  border-radius: 9px;
-  background: #fbfdff;
-  padding: 10px 12px;
-}
-
-.wechat-source-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.wechat-source-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: #2f6da5;
-  font-size: 12.5px;
-}
-
-.wechat-source-title strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wechat-source-count {
-  flex: 0 0 auto;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: #eef5ff;
-  color: #5b7fa6;
-  font-size: 11px;
-}
-
-.link-button {
-  border: none;
-  background: none;
-  padding: 0;
-  color: #2f7cf6;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.link-button:hover {
-  text-decoration: underline;
-}
-
-.wechat-source-snippet {
-  margin: 7px 0 0;
-  color: #5d7890;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.wechat-source-body {
-  margin: 8px 0 0;
-  max-height: 220px;
-  overflow-y: auto;
-  padding: 9px 11px;
-  border-radius: 7px;
-  background: #f4f9ff;
-  color: #244663;
-  font-family: inherit;
-  font-size: 12.5px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .wechat-overlay {
