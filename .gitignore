@@ -22,6 +22,7 @@ release/
 backend/build/
 backend/dist/
 backend/*.spec
+!backend/didi-print-backend.spec
 backend/app/web/static/
 
 # ---------- 第三方二进制 ----------

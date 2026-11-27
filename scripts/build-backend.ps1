@@ -14,25 +14,11 @@ if (-not (Test-Path $python)) {
 
 Push-Location $backend
 try {
+    # 使用固定 spec：收集项、hiddenimports 和 metadata 都在 spec 中维护。
     & $python -m PyInstaller `
         --noconfirm `
         --clean `
-        --onedir `
-        --console `
-        --name didi-print-backend `
-        --paths . `
-        --add-data "config.example.yaml;." `
-        --add-data "app/content/templates;app/content/templates" `
-        --add-data "app/content/data;app/content/data" `
-        --add-data "app/web/static;app/web/static" `
-        --collect-all uvicorn `
-        --collect-all pydantic_ai `
-        --collect-all mcp `
-        --copy-metadata mcp `
-        --copy-metadata genai-prices `
-        --copy-metadata pydantic-ai-slim `
-        --copy-metadata pydantic-graph `
-        run_backend.py
+        didi-print-backend.spec
 
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller 构建失败（退出码 $LASTEXITCODE）"
