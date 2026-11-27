@@ -345,3 +345,21 @@ def test_revision_ignores_activity() -> None:
     ai.activity = "正在增强清晰度…"
     second = ai_revision("abc", {"image_ai": ai.to_dict()})
     assert first == second
+
+
+def test_needs_attention_ignores_routine_warnings() -> None:
+    """流程提示和“以后可重拍”的普通建议不应点亮黄色叹号。"""
+    routine = ImageAIResult(
+        status="ready",
+        verdict="printable",
+        warnings=[
+            "裁剪后还没有检查四角，建议在预览里确认没有切字。",
+            "第3行字迹较淡，建议对着原件核对。",
+        ],
+    )
+    assert routine.needs_attention is False
+    routine.attention = True
+    assert routine.needs_attention is True
+
+    assert ImageAIResult(status="ready", verdict="uncertain").needs_attention is True
+    assert ImageAIResult(status="failed", verdict="printable").needs_attention is True

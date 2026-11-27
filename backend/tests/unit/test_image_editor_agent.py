@@ -644,3 +644,63 @@ async def test_reports_activity_while_working(settings, tmp_path, monkeypatch) -
     assert any("裁" in text for text in texts)
     assert any("白" in text for text in texts)
     assert any("保存" in text for text in texts)
+
+
+async def test_finish_attention_flag_marks_result(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """黄色叹号只看 Agent 的显式标记，不再靠 warnings 关键字。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "attention.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "finish",
+                    {
+                        "summary": "按原图",
+                        "warnings": ["第3行字迹较淡，建议对着原件核对。"],
+                        "attention": False,
+                    },
+                )
+            ),
+        ]
+    )
+    plain = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "attention.jpg"
+    )
+    assert plain.warnings
+    assert plain.attention is False
+    assert plain.needs_attention is False
+
+    marked_client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "finish",
+                    {
+                        "summary": "按原图",
+                        "warnings": ["原图底部被截断，建议重拍。"],
+                        "attention": True,
+                    },
+                )
+            ),
+        ]
+    )
+    marked = await ImageEditAgent(_settings(settings), client=marked_client).review(
+        path, "attention.jpg"
+    )
+    assert marked.attention is True
+    assert marked.needs_attention is True

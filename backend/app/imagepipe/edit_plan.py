@@ -581,6 +581,9 @@ class ImageAIResult:
     plan: EditPlan = field(default_factory=EditPlan)
     summary: str = ""
     warnings: list[str] = field(default_factory=list)
+    # Agent 明确认为打印前需要家人检查（可能切字/缺内容/严重看不清）。
+    # 普通提示（字迹偏淡、以后可重拍等）只进 warnings，不点亮黄色叹号。
+    attention: bool = False
     # 后台 Agent 当前正在做什么（中文短句）；首页据此显示实时进度。
     # 终态结果会清空，避免卡片一直停在“整理中”。
     activity: str = ""
@@ -604,6 +607,7 @@ class ImageAIResult:
             "plan": self.plan.to_dict(),
             "summary": self.summary[:300],
             "warnings": [item[:200] for item in self.warnings[:6]],
+            "attention": bool(self.attention),
             "activity": self.activity[:80],
             "steps": int(self.steps),
             "elapsed_ms": int(self.elapsed_ms),
@@ -641,6 +645,7 @@ class ImageAIResult:
                 if isinstance(warnings, list)
                 else []
             ),
+            attention=bool(data.get("attention", False)),
             activity=str(data.get("activity", ""))[:80],
             steps=int(data.get("steps", 0) or 0),
             elapsed_ms=int(data.get("elapsed_ms", 0) or 0),
@@ -680,11 +685,14 @@ class ImageAIResult:
 
     @property
     def needs_attention(self) -> bool:
+        # 黄色叹号只表示“打印前最好看一眼”。不能再按“建议/重拍”这类字样
+        # 判断：Agent 的流程提示、以后可重拍的普通建议会让几乎每张图都亮灯。
+        # 只有分类必须确认、整理失败、或 Agent 显式标记时才提醒。
         if self.verdict in {"unreadable", "uncertain"}:
             return True
         if self.status == "failed":
             return True
-        return any("建议" in item or "重拍" in item for item in self.warnings)
+        return bool(self.attention)
 
     @property
     def printable(self) -> bool:

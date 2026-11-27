@@ -180,6 +180,9 @@ classify 的 reason 用一句中文说明；confidence 0~1。classify 之前不�
    如果有文字被裁掉，退回裁剪步骤；纸边背景用 set_crop，纸内残留再用
    erase。满意后
    调用 finish。summary 用简短中文列出你做的事，warnings 给家人看。
+   finish 的 attention 只有在这张图打印出来可能缺内容、切字或严重看不清、
+   需要家人先检查时才设为 true；字迹偏淡、背景有轻微阴影、以后可以重拍等
+   普通提示一律 false，让黄色叹号只出现在真正需要检查的图片上。
 - 每次改图（旋转/裁剪/摆正/拆页/增强/擦除）都会保存一步历史；效果不好时
   优先 undo 上一步，连续 undo 可以逐步回退，不要 reset 全部。
 - 不要 reset 已经确认过的裁剪/拆页/增强；直接在现有结果上调整，避免丢掉
@@ -403,11 +406,17 @@ _TOOLS = [
     ),
     _tool(
         "finish",
-        "完成本次整理。summary 用简短中文列出动作；warnings 是给家人看的提示"
-        "（例如建议重拍）。没 verify_crop/show_crop 时会给出提醒，但不拒绝。",
+        "完成本次整理。summary 用简短中文列出动作；warnings 是给家人看的提示。"
+        "attention 只有在打印结果可能缺内容、切字或严重看不清、需要家人先检查时才"
+        "设为 true；字迹偏淡、背景轻微阴影、以后可以重拍等普通提示设为 false。"
+        "没 verify_crop/show_crop 时会给出提醒，但不拒绝。",
         {
             "summary": {"type": "string"},
             "warnings": {"type": "array", "items": {"type": "string"}},
+            "attention": {
+                "type": "boolean",
+                "description": "打印前是否需要家人检查；普通提示不要标记。",
+            },
         },
         ["summary"],
     ),
@@ -455,6 +464,7 @@ class ImageEditAgent:
         self._on_draft: Callable[[ImageAIResult], None] | None = None
         self._on_activity: Callable[[str, str], None] | None = None
         self._activity = ""
+        self._attention = False
         self._model_errors = 0
         self._output_budget = max(256, settings.image.ai_max_output_tokens)
         self._length_retries = 0
@@ -1679,6 +1689,8 @@ class ImageEditAgent:
         if self._verdict == "printable":
             summary = str(arguments.get("summary", "")).strip()
             self._summary = summary or " · ".join(self._plan.actions()) or "按原图"
+            # 黄色叹号只由 Agent 明确标记，不再从 warnings 里猜关键字。
+            self._attention = bool(arguments.get("attention", False))
             warnings = arguments.get("warnings")
             if isinstance(warnings, list):
                 self._warnings.extend(
@@ -1694,6 +1706,7 @@ class ImageEditAgent:
         else:
             edge_warnings = []
             self._plan = EditPlan.identity()
+            self._attention = False
             provided = str(arguments.get("summary", "")).strip()
             self._summary = provided or {
                 "clean": "白底黑字数字图，无需优化",
@@ -1912,6 +1925,7 @@ class ImageEditAgent:
             plan=plan,
             summary=summary,
             warnings=warnings,
+            attention=bool(self._attention and status == "ready"),
             # 只有仍在进行中的结果才带进度；终态由卡片展示最终摘要。
             activity=self._activity if status in PENDING_STATUSES else "",
             steps=self._steps,
