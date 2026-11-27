@@ -18,8 +18,8 @@ from app.content.search import DeepSeekPoemSearch, PoemSearchService
 from app.content.studio import ContentStudio
 from app.desktop.wechat_text import WechatDesktopReader
 from app.docpipe.service import DocPipeline
-from app.imagepipe.analysis_service import ImageAnalysisService
 from app.imagepipe.pipeline import ImagePipeline
+from app.imagepipe.review_service import ImageReviewService
 from app.ingest.service import IngestService
 from app.paths import ensure_runtime_dirs
 from app.printing.prepare import PrintPipeline
@@ -40,8 +40,6 @@ from app.web.events import EventBus
 
 logger = logging.getLogger(__name__)
 
-_ACCEPTED_SESSIONS_ACTOR = "system"
-_ACCEPTED_SESSIONS_KEY = "wechat_accepted_sessions"
 _CUSTOM_PROMPT_ACTOR = "system"
 _CUSTOM_PROMPT_KEY = "custom_system_prompt"
 _CUSTOM_PROMPT_MAX_LENGTH = 4000
@@ -64,8 +62,9 @@ class AppRuntime:
             settings, self.printer_backend, self.job_repo, self.file_repo
         )
         self.ingest_service = IngestService(settings, self.file_repo)
-        self.image_analysis = ImageAnalysisService(
-            settings, self.file_repo, on_analyzed=self._on_image_analyzed
+        # 所有图片先由视觉 Agent 判断；不经过本地规则决策。
+        self.image_review = ImageReviewService(
+            settings, self.file_repo, on_updated=self._on_image_updated
         )
         self.doc_pipeline = DocPipeline(settings)
         self.image_pipeline = ImagePipeline(settings)
@@ -91,9 +90,10 @@ class AppRuntime:
         self.wechat_text_reader = WechatDesktopReader(settings)
         self.agent_service = AgentService(
             settings,
-            files=VisibleFileCatalog(self.file_repo, self.accepted_image_sessions),
+            files=VisibleFileCatalog(self.file_repo),
             printer=self.print_service,
             content=self.content_studio,
+            image_review=self.image_review,
         )
 
     # ---------- 生命周期 ----------
@@ -103,6 +103,7 @@ class AppRuntime:
         self.db.connect()
         self.db.initialize()
         self.events.attach_loop(asyncio.get_running_loop())
+        await self.image_review.start()
         self.wechat_detection = detect(self.settings)
 
         # 默认监听微信接收目录；可用 DIDI_PRINT_WATCH=0 临时关闭。
@@ -132,7 +133,7 @@ class AppRuntime:
                 await self._print_monitor_task
             self._print_monitor_task = None
         self.watcher.stop()
-        self.image_analysis.shutdown()
+        await self.image_review.stop()
         self.db.close()
         logger.info("滴滴打印后端已停止")
 
@@ -155,21 +156,6 @@ class AppRuntime:
                         "status": job.status.value,
                     }
                 )
-
-    # ---------- 微信图片接收名单 ----------
-
-    def accepted_image_sessions(self) -> list[str]:
-        value = self.preference_repo.get(
-            _ACCEPTED_SESSIONS_ACTOR, _ACCEPTED_SESSIONS_KEY
-        )
-        if not isinstance(value, list):
-            return []
-        return [item for item in value if isinstance(item, str) and item]
-
-    def set_accepted_image_sessions(self, keys: list[str]) -> None:
-        self.preference_repo.set(
-            _ACCEPTED_SESSIONS_ACTOR, _ACCEPTED_SESSIONS_KEY, keys
-        )
 
     # ---------- 定制打印自定义提示词 ----------
 
@@ -201,10 +187,11 @@ class AppRuntime:
         summary = FileSummary.from_record(result.record)
         self.events.publish_threadsafe(self.file_event(summary, duplicate=result.duplicate))
         if result.record.kind.value == "image":
-            self.image_analysis.schedule(result.record.id)
+            # 入库第一时间交给 Agent 判断，不等用户打开列表。
+            self.image_review.schedule(result.record.id)
 
-    def _on_image_analyzed(self, file_id: str) -> None:
-        # 前端收到后刷新文件列表，让“建议看看”小点及时出现。
+    def _on_image_updated(self, file_id: str) -> None:
+        # 分类/整理状态变化：前端刷新文件列表和预览。
         self.events.publish_threadsafe({"type": "file.updated", "file_id": file_id})
 
     def health(self) -> dict:

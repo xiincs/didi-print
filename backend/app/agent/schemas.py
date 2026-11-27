@@ -47,9 +47,14 @@ class FileSummary(BaseModel):
     size_mb: float
     received_at: str
     status: str
+    ai_status: str | None = None
+    verdict: str | None = None
 
     @classmethod
     def from_record(cls, record: FileRecord) -> FileSummary:
+        ai = record.meta.get("image_ai")
+        ai_status = ai.get("status") if isinstance(ai, dict) else None
+        verdict = ai.get("verdict") if isinstance(ai, dict) else None
         return cls(
             id=record.id,
             name=record.display_name,
@@ -58,6 +63,8 @@ class FileSummary(BaseModel):
             size_mb=round(record.size_bytes / (1024 * 1024), 1),
             received_at=record.discovered_at.isoformat(),
             status=record.status.value,
+            ai_status=ai_status,
+            verdict=verdict,
         )
 
 

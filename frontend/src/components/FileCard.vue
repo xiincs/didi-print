@@ -35,13 +35,48 @@ const sizeText = computed(() => {
   const pages = props.file.pages ? `${props.file.pages} 页 · ` : '';
   return `${pages}${props.file.size_mb} MB`;
 });
+
+const aiLabel = computed(() => {
+  const image = props.file.image;
+  if (!image) {
+    return '';
+  }
+  if (image.hidden) {
+    return '非学习内容';
+  }
+  if (image.ai_status === 'queued' || image.ai_status === 'reviewing') {
+    return 'AI 识别中…';
+  }
+  if (image.ai_status === 'optimizing') {
+    return 'AI 整理中…';
+  }
+  if (image.ai_status === 'failed') {
+    return image.verdict ? 'AI 整理未完成' : 'AI 识别失败';
+  }
+  if (image.ai_status === 'skipped') {
+    return '按原图打印';
+  }
+  if (image.verdict === 'clean') {
+    return '无需优化';
+  }
+  if (image.verdict === 'printable') {
+    return 'AI 已整理';
+  }
+  if (image.verdict === 'unreadable') {
+    return '建议重拍';
+  }
+  if (image.verdict === 'uncertain') {
+    return '请确认';
+  }
+  return '';
+});
 </script>
 
 <template>
   <button
     type="button"
     class="file-card"
-    :class="{ selected: props.selected }"
+    :class="{ selected: props.selected, hidden: props.file.image?.hidden }"
     @click="emit('select', props.file.id)"
   >
     <span v-if="props.latest" class="latest-mark">最新</span>
@@ -74,6 +109,7 @@ const sizeText = computed(() => {
       <span v-else class="file-badge">文件</span>
     </span>
     <span class="name" :title="props.file.name">{{ props.file.name }}</span>
+    <span v-if="aiLabel" class="ai-meta">{{ aiLabel }}</span>
     <span class="meta">{{ sizeText }}</span>
     <span class="meta">{{ formatTime(props.file.received_at) }}</span>
   </button>
@@ -206,6 +242,23 @@ const sizeText = computed(() => {
   font-size: 11px;
   color: #8aa2ba;
   line-height: 1.3;
+}
+
+.ai-meta {
+  font-size: 10.5px;
+  color: #3f7f62;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-card.hidden {
+  opacity: 0.72;
+}
+
+.file-card.hidden .ai-meta {
+  color: #8a6a3a;
 }
 
 @media (max-width: 900px) {

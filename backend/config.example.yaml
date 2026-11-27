@@ -66,16 +66,17 @@ print:
 image:
   target_dpi: 300
   margin_mm: 10
-  max_long_edge_px: 3000      # 低配电脑先降采样
-  enhance: true
-  auto_optimize: true         # 自动摆正/裁纸/去阴影；可随时单张切回原图
-  split_two_page: auto        # auto | always | never
+  max_long_edge_px: 3000      # 打印渲染的长边上限
   grayscale_for_mono: true
   max_parallel: 1
-  # 横拍单页文档方向难判时，用 DeepSeek 视觉辅助（图片会降采样后上传）；
-  # 不需要联网识别时改成 false，全部图片处理留在本机。
-  vision_assist: true
-  vision_max_edge_px: 1024
+  # 所有图片先由 DeepSeek 视觉 Agent 判断：学习内容会整理，非学习内容默认收起。
+  # 关闭 ai_review 后图片按原图打印（不使用本地规则自动裁剪/增强）。
+  ai_review: true
+  ai_timeout_seconds: 180      # 单张图片 Agent 的总预算
+  ai_max_steps: 14             # 最多多少次模型决策（裁剪+拆页+验收通常 6~10 步）
+  ai_max_output_tokens: 2048
+  ai_max_pages: 4              # 一张图最多拆成几页
+  ai_max_image_edge: 0         # 0 = 直接发送原图；仅在接口限制时显式设置上限
 
 agent:
   enabled: true

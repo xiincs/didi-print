@@ -16,14 +16,13 @@ from starlette.concurrency import run_in_threadpool
 
 from app.docpipe.base import ConverterError
 from app.docpipe.pdf import PdfAnalysisError
-from app.imagepipe.adjust import (
-    ImageAdjustment,
-    build_plan,
-    compose_preview_page,
-    effective_page_count,
-    render_file_pages,
+from app.imagepipe.adjust import ImageAdjustment, compose_preview_page
+from app.imagepipe.edit import render_file_plan
+from app.imagepipe.edit_plan import (
+    ImageAIResult,
+    ai_revision,
+    resolve_effective_plan,
 )
-from app.imagepipe.analysis import ImageReport, image_revision
 from app.imagepipe.enhance import open_image
 from app.ingest.service import IngestError, safe_filename
 from app.renderer.preview import PreviewError, make_thumbnail
@@ -51,18 +50,23 @@ def list_files(
     limit: int = Query(default=50, ge=1, le=200),
     include_all_images: bool = Query(default=False),
 ) -> FileListOut:
-    """``include_all_images`` 用于“查看全部图片”；默认尊重接收名单。"""
-    sessions: list[str] | None = None
-    if not include_all_images:
-        accepted = runtime.accepted_image_sessions()
-        if accepted:
-            sessions = accepted
-    records = runtime.file_repo.list_recent(limit=limit, image_sessions=sessions)
-    # 后台预热图片分析；不阻塞列表返回，完成后通过 file.updated 通知前端。
+    """默认隐藏 AI 判断为“非学习内容”的图片；``include_all_images`` 显示全部。"""
+    records = runtime.file_repo.list_recent(
+        limit=limit, include_hidden_images=include_all_images
+    )
+    review_enabled = runtime.image_review.enabled
+    # 入库时已经调度；这里兜底补扫旧图片/失败重启，不阻塞列表返回。
     for record in records:
         if record.kind is FileKind.IMAGE:
-            runtime.image_analysis.schedule(record.id)
-    return FileListOut(files=[FileOut.from_record(record) for record in records])
+            runtime.image_review.schedule(record.id)
+    hidden_count = runtime.file_repo.count_hidden_images()
+    return FileListOut(
+        files=[
+            FileOut.from_record(record, review_enabled=review_enabled)
+            for record in records
+        ],
+        hidden_image_count=hidden_count,
+    )
 
 
 _UPLOAD_CHUNK = 1024 * 1024
@@ -97,14 +101,16 @@ async def upload_file(
                 runtime.ingest_service.ingest, target, origin="upload"
             )
             if result.record.kind is FileKind.IMAGE:
-                runtime.image_analysis.schedule(result.record.id)
+                runtime.image_review.schedule(result.record.id)
         except IngestError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         await file.close()
         shutil.rmtree(temp_dir, ignore_errors=True)
 
-    return FileOut.from_record(result.record)
+    return FileOut.from_record(
+        result.record, review_enabled=runtime.image_review.enabled
+    )
 
 
 @router.get("/{file_id}", response_model=FileOut)
@@ -112,7 +118,11 @@ def get_file(file_id: str, runtime: RuntimeDep) -> FileOut:
     record = runtime.file_repo.get(file_id)
     if record is None:
         raise HTTPException(status_code=404, detail="没有找到这个文件。")
-    return FileOut.from_record(record)
+    if record.kind is FileKind.IMAGE and runtime.image_review.is_pending(record):
+        # 兜底：直接按 ID 打开的旧图片也要补进 AI 队列。
+        runtime.image_review.schedule(record.id)
+        record = runtime.file_repo.get(record.id) or record
+    return FileOut.from_record(record, review_enabled=runtime.image_review.enabled)
 
 
 @router.get("/{file_id}/thumbnail")
@@ -195,10 +205,9 @@ def get_pages(file_id: str, runtime: RuntimeDep) -> FilePagesOut:
         raise HTTPException(status_code=404, detail="没有找到这个文件。")
 
     if record.kind is FileKind.IMAGE:
-        report = runtime.image_analysis.analyze(record.id)
         current = runtime.file_repo.get(record.id) or record
-        adjustment = ImageAdjustment.from_meta(current.meta)
-        page_count = effective_page_count(report, adjustment, runtime.settings)
+        effective = resolve_effective_plan(current.meta)
+        page_count = effective.page_count
         if current.page_count != page_count:
             runtime.file_repo.set_status(
                 current.id, current.status, page_count=page_count
@@ -238,19 +247,15 @@ def _original_image_response(runtime: RuntimeDep, record: FileRecord) -> FileRes
 def _processed_image_response(
     runtime: RuntimeDep,
     record: FileRecord,
-    report: ImageReport,
     page: int,
 ) -> FileResponse:
-    adjustment = ImageAdjustment.from_meta(record.meta)
-    plan = build_plan(report, adjustment, runtime.settings)
-    if page < 1 or page > plan.page_count:
+    effective = resolve_effective_plan(record.meta)
+    if page < 1 or page > effective.page_count:
         raise HTTPException(
             status_code=404,
-            detail=f"这张图片只有 {plan.page_count} 页。",
+            detail=f"这张图片只有 {effective.page_count} 页。",
         )
-    revision = image_revision(
-        record.sha256, record.meta.get("image_report"), adjustment.to_dict()
-    )
+    revision = ai_revision(record.sha256, record.meta)
     cache_dir = runtime.settings.preview_path / "images"
     cache = cache_dir / f"{record.id}_{revision}_p{page}.png"
     if cache.is_file() and cache.stat().st_size > 0:
@@ -262,10 +267,12 @@ def _processed_image_response(
 
     pages = []
     try:
-        pages = render_file_pages(
+        pages = render_file_plan(
             _source_path(record),
-            report,
-            plan,
+            effective.plan,
+            manual_corners=(
+                None if effective.original else effective.manual_corners
+            ),
             max_long_edge=1600,
             grayscale=False,
         )
@@ -307,63 +314,154 @@ def _invalidate_image_previews(runtime: RuntimeDep, file_id: str) -> None:
             path.unlink()
 
 
+def _to_original_corner(point: list[float], rotation: int) -> list[float]:
+    x, y = float(point[0]), float(point[1])
+    if rotation == 90:
+        return [y, 1.0 - x]
+    if rotation == 180:
+        return [1.0 - x, 1.0 - y]
+    if rotation == 270:
+        return [1.0 - y, x]
+    return [x, y]
+
+
+def _agent_detected_corners(record: FileRecord) -> list[list[float]] | None:
+    ai = ImageAIResult.from_meta(record.meta)
+    if ai is None or ai.verdict != "printable":
+        return None
+    adjustment = ImageAdjustment.from_meta(record.meta)
+    if adjustment.rotation and adjustment.rotation != ai.plan.rotation:
+        # 用户手动转了方向，Agent 裁剪坐标不再可直接套用。
+        return None
+    crop = ai.plan.crop
+    if not crop.active:
+        return None
+    if crop.mode == "rect" and crop.box is not None:
+        x0, y0, x1, y1 = crop.box
+        points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    elif crop.mode == "quad" and crop.corners is not None:
+        points = [[x, y] for x, y in crop.corners]
+    else:
+        return None
+    return [_to_original_corner(point, ai.plan.rotation) for point in points]
+
+
 def _build_image_report(
     runtime: RuntimeDep,
     record: FileRecord,
-    report: ImageReport | None,
 ) -> ImageReportOut:
     adjustment = ImageAdjustment.from_meta(record.meta)
-    plan = build_plan(report, adjustment, runtime.settings)
-    revision = image_revision(
-        record.sha256, record.meta.get("image_report"), adjustment.to_dict()
+    ai = ImageAIResult.from_meta(record.meta)
+    effective = resolve_effective_plan(record.meta)
+    review_enabled = runtime.image_review.enabled
+
+    issues: list[ImageIssueOut] = []
+    if ai is None:
+        issues.append(
+            ImageIssueOut(
+                code="ai_pending" if review_enabled else "ai_off",
+                severity="notice",
+                message=(
+                    "AI 正在识别图片，稍后会自动整理。"
+                    if review_enabled
+                    else "AI 识别未启用，图片将按原图打印。"
+                ),
+            )
+        )
+    else:
+        for index, warning in enumerate(ai.warnings):
+            severity = (
+                "confirm"
+                if any(word in warning for word in ("重拍", "模糊", "太暗", "切"))
+                else "notice"
+            )
+            issues.append(
+                ImageIssueOut(
+                    code=f"ai_warning_{index}",
+                    severity=severity,
+                    message=warning,
+                )
+            )
+        if ai.verdict == "unreadable":
+            issues.insert(
+                0,
+                ImageIssueOut(
+                    code="ai_unreadable",
+                    severity="confirm",
+                    message=ai.reason or "这张图片太模糊或太暗，建议重拍。",
+                ),
+            )
+        elif ai.verdict == "uncertain":
+            issues.insert(
+                0,
+                ImageIssueOut(
+                    code="ai_uncertain",
+                    severity="confirm",
+                    message=ai.reason or "AI 不确定这是不是学习内容，请预览确认。",
+                ),
+            )
+        if ai.status == "failed":
+            issues.append(
+                ImageIssueOut(
+                    code="ai_failed",
+                    severity="notice",
+                    message=ai.error or "AI 整理失败，将按原图打印。",
+                )
+            )
+
+    status = ai.status if ai is not None else (
+        "queued" if review_enabled else "skipped"
     )
+    verdict = ai.verdict if ai is not None else None
+    summary = ""
+    if adjustment.mode == "original":
+        summary = "按原图打印"
+    elif effective.manual_override:
+        summary = " · ".join(effective.actions)
+    elif ai is not None:
+        summary = ai.summary or " · ".join(effective.actions)
+    actions = effective.actions
+
     return ImageReportOut(
         file_id=record.id,
-        analyzed=report is not None,
-        doc_type=report.doc_type if report else "photo",
-        width=report.width if report else 0,
-        height=report.height if report else 0,
-        blur_score=(
-            round(report.blur_score, 1)
-            if report and report.blur_score is not None
-            else None
+        analyzed=bool(
+            ai is not None
+            and ai.verdict is not None
+            and ai.status not in {"queued", "reviewing"}
         ),
-        brightness=round(report.brightness, 1) if report else 0,
-        page_count=plan.page_count,
+        doc_type="document" if verdict in {"clean", "printable"} else "photo",
+        page_count=effective.page_count,
         mode="original" if adjustment.mode == "original" else "auto",
-        rotation=plan.rotation,
-        crop=plan.crop,
-        split=plan.split,
+        rotation=effective.rotation,
+        crop=bool(
+            not effective.original
+            and (effective.plan.crop.active or effective.manual_corners)
+        ),
+        split=effective.plan.split.active,
+        split_available=bool(verdict == "printable" or effective.plan.split.active),
         corners=adjustment.corners,
-        detected_corners=(
-            report.page_quad.points
-            if report is not None and report.page_quad is not None
-            else None
-        ),
-        split_available=(
-            plan.split
-            or (report is not None and report.two_page is not None)
-            or (
-                report is not None
-                and report.doc_type == "document"
-                and report.page_aspect is not None
-                and report.page_aspect >= 1.9
-                and report.width >= report.height * 1.4
-            )
-        ),
-        revision=revision,
-        actions=plan.actions,
-        issues=(
-            [ImageIssueOut(**issue.to_dict()) for issue in report.issues]
-            if report
-            else []
-        ),
-        needs_attention=report.needs_attention if report else False,
+        detected_corners=_agent_detected_corners(record),
+        revision=ai_revision(record.sha256, record.meta),
+        actions=actions,
+        issues=issues,
+        needs_attention=bool(ai is not None and ai.needs_attention),
         suggested={
-            "crop": report.suggested_crop if report else False,
-            "split": report.suggested_split if report else False,
-            "rotation": report.suggested_rotation if report else 0,
+            # Agent 计划或手动四角里有裁剪时，即使当前被“不裁边”关掉，
+            # 也保留按钮用于恢复；没有可恢复的裁剪时隐藏，避免点击无效果。
+            "crop": bool(
+                (ai is not None and ai.plan.crop.active)
+                or adjustment.corners
+            ),
+            "split": verdict in {"printable", "unreadable", "uncertain"},
+            "rotation": 0,
         },
+        ai_status=status,
+        verdict=verdict,
+        reason=ai.reason if ai is not None else "",
+        summary=summary,
+        warnings=list(ai.warnings) if ai is not None else [],
+        ai_pending=runtime.image_review.is_pending(record),
+        hidden=bool(ai is not None and ai.hidden),
     )
 
 
@@ -374,9 +472,10 @@ def get_image_report(file_id: str, runtime: RuntimeDep) -> ImageReportOut:
         raise HTTPException(status_code=404, detail="没有找到这个文件。")
     if record.kind is not FileKind.IMAGE:
         raise HTTPException(status_code=422, detail="只有图片可以调整。")
-    report = runtime.image_analysis.analyze(record.id)
+    if runtime.image_review.is_pending(record):
+        runtime.image_review.schedule(record.id)
     current = runtime.file_repo.get(record.id) or record
-    return _build_image_report(runtime, current, report)
+    return _build_image_report(runtime, current)
 
 
 @router.patch("/{file_id}/image-adjustment", response_model=ImageReportOut)
@@ -395,16 +494,33 @@ def patch_image_adjustment(
     merged = current_adjustment.merged(payload.model_dump(exclude_none=True))
     runtime.file_repo.patch_meta(record.id, image_adjustment=merged.to_dict())
 
-    report = runtime.image_analysis.analyze(record.id)
     current = runtime.file_repo.get(record.id) or record
-    page_count = effective_page_count(report, merged, runtime.settings)
+    page_count = resolve_effective_plan(current.meta).page_count
     if current.page_count != page_count:
         runtime.file_repo.set_status(
             current.id, current.status, page_count=page_count
         )
     _invalidate_image_previews(runtime, current.id)
     runtime.events.publish_threadsafe({"type": "file.updated", "file_id": current.id})
-    return _build_image_report(runtime, current, report)
+    return _build_image_report(runtime, current)
+
+
+@router.post("/{file_id}/image-optimize", response_model=ImageReportOut)
+async def rerun_image_optimize(
+    file_id: str, runtime: RuntimeDep
+) -> ImageReportOut:
+    """用户手动“AI 重新优化”：清掉旧计划并重新判断。"""
+    record = runtime.file_repo.get(file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="没有找到这个文件。")
+    if record.kind is not FileKind.IMAGE:
+        raise HTTPException(status_code=422, detail="只有图片可以调整。")
+    if not runtime.image_review.enabled:
+        raise HTTPException(status_code=409, detail="图片 AI 识别未启用。")
+    if not await runtime.image_review.rerun(record.id):
+        raise HTTPException(status_code=409, detail="这张图片正在整理，请稍候。")
+    current = runtime.file_repo.get(record.id) or record
+    return _build_image_report(runtime, current)
 
 
 @router.get("/{file_id}/pages/{page}")
@@ -426,13 +542,14 @@ def get_page_image(
             if page != 1:
                 raise HTTPException(status_code=404, detail="原图只有一页。")
             return _original_image_response(runtime, record)
-        report = runtime.image_analysis.analyze(record.id)
         current = runtime.file_repo.get(record.id) or record
-        if report is None:
-            if page != 1:
-                raise HTTPException(status_code=404, detail="原图只有一页。")
-            return _original_image_response(runtime, current)
-        return _processed_image_response(runtime, current, report, page)
+        effective = resolve_effective_plan(current.meta)
+        if page > effective.page_count:
+            raise HTTPException(
+                status_code=404,
+                detail=f"这张图片只有 {effective.page_count} 页。",
+            )
+        return _processed_image_response(runtime, current, page)
 
     source = _source_path(record)
 

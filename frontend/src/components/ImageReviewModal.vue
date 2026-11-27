@@ -19,6 +19,7 @@ const reports = ref<Record<string, ImageReport>>({});
 const failedPreviews = ref<Record<string, boolean>>({});
 const loading = ref(false);
 const saving = ref<string | null>(null);
+const rerunning = ref<string | null>(null);
 const error = ref('');
 const changed = ref(false);
 const cornerFile = ref<FileItem | null>(null);
@@ -101,9 +102,22 @@ async function load(): Promise<void> {
               detected_corners: null,
               revision: file.image?.revision ?? '',
               actions: [],
-              issues: [],
+              issues: [
+                {
+                  code: 'ai_pending',
+                  severity: 'notice',
+                  message: 'AI 状态暂时读不到，请稍后再看看。',
+                },
+              ],
               needs_attention: false,
               suggested: { crop: false, split: false, rotation: 0 },
+              ai_status: 'queued',
+              verdict: null,
+              reason: '',
+              summary: '',
+              warnings: [],
+              ai_pending: true,
+              hidden: false,
             } satisfies ImageReport,
           ] as const;
         }
@@ -236,13 +250,60 @@ function previewUrl(file: FileItem, report?: ImageReport): string {
 }
 
 function actionsText(report: ImageReport): string {
-  return report.actions.filter(Boolean).join(' · ') || '按原样打印';
+  if (report.mode === 'original') {
+    return '按原图打印';
+  }
+  if (report.ai_pending) {
+    return 'AI 正在识别图片…';
+  }
+  if (report.verdict === 'clean') {
+    return '白底黑字数字图，无需优化';
+  }
+  if (report.verdict === 'other') {
+    return '非学习内容';
+  }
+  if (report.verdict === 'unreadable') {
+    return '图片太模糊或太暗，建议重拍';
+  }
+  if (report.verdict === 'uncertain') {
+    return 'AI 不确定，请预览确认';
+  }
+  if (report.summary) {
+    return report.summary;
+  }
+  return report.actions.filter(Boolean).join(' · ') || '按原图打印';
+}
+
+async function rerun(file: FileItem): Promise<void> {
+  if (saving.value || rerunning.value) {
+    return;
+  }
+  rerunning.value = file.id;
+  error.value = '';
+  try {
+    const updated = await api.rerunImageOptimize(file.id);
+    reports.value = { ...reports.value, [file.id]: updated };
+    failedPreviews.value = { ...failedPreviews.value, [file.id]: false };
+    changed.value = true;
+  } catch (value) {
+    error.value = value instanceof Error ? value.message : String(value);
+  } finally {
+    rerunning.value = null;
+  }
 }
 
 function visibleIssues(report: ImageReport) {
   return [...report.issues]
     .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'confirm' ? -1 : 1))
     .slice(0, 2);
+}
+
+function canManualAdjust(report: ImageReport): boolean {
+  return (
+    report.verdict === 'printable' ||
+    report.verdict === 'unreadable' ||
+    report.verdict === 'uncertain'
+  );
 }
 
 function markFailed(fileId: string): void {
@@ -261,7 +322,7 @@ function markFailed(fileId: string): void {
               <h2>这几张打出来会是什么样</h2>
               <p class="sub">
                 共 {{ images.length }} 张<template v-if="analyzedCount">
-                  · 已自动优化 {{ Math.max(analyzedCount - attentionCount, 0) }} 张</template><template
+                  · AI 已识别 {{ analyzedCount }} 张</template><template
                   v-if="attentionCount"
                 >
                   · {{ attentionCount }} 张建议看看</template
@@ -274,12 +335,12 @@ function markFailed(fileId: string): void {
           </header>
 
           <div v-if="images.length > 1" class="batch-bar">
-            <span>批量和单张都可以改，改完直接回到打印。</span>
+            <span>AI 结果可以单张改，改完直接回到打印。</span>
             <div class="batch-actions">
               <button
                 type="button"
                 class="text-button"
-                :disabled="saving !== null"
+                :disabled="saving !== null || rerunning !== null"
                 @click="setAll('original')"
               >
                 全部用原图
@@ -287,10 +348,10 @@ function markFailed(fileId: string): void {
               <button
                 type="button"
                 class="text-button strong"
-                :disabled="saving !== null"
+                :disabled="saving !== null || rerunning !== null"
                 @click="setAll('auto')"
               >
-                全部恢复自动
+                全部用 AI 结果
               </button>
             </div>
           </div>
@@ -322,8 +383,11 @@ function markFailed(fileId: string): void {
                   >
                     !
                   </span>
-                  <span v-if="saving === file.id" class="saving">
-                    <LoadingSpinner :size="16" label="正在保存调整" />
+                  <span v-if="saving === file.id || rerunning === file.id" class="saving">
+                    <LoadingSpinner
+                      :size="16"
+                      :label="rerunning === file.id ? 'AI 正在重新整理' : '正在保存调整'"
+                    />
                   </span>
                 </div>
 
@@ -349,16 +413,33 @@ function markFailed(fileId: string): void {
                       <button
                         type="button"
                         class="card-button"
-                        :disabled="saving !== null"
+                        :disabled="saving !== null || rerunning !== null"
                         @click="toggleMode(file)"
                       >
-                        {{ reports[file.id].mode === 'auto' ? '用原图' : '恢复自动' }}
+                        {{ reports[file.id].mode === 'auto' ? '用原图' : '恢复 AI 结果' }}
                       </button>
-                      <template v-if="reports[file.id].mode === 'auto'">
+                      <button
+                        type="button"
+                        class="card-button"
+                        :disabled="
+                          saving !== null ||
+                          rerunning !== null ||
+                          reports[file.id].ai_pending
+                        "
+                        @click="rerun(file)"
+                      >
+                        {{ rerunning === file.id ? '正在重新整理…' : 'AI 重新优化' }}
+                      </button>
+                      <template
+                        v-if="
+                          reports[file.id].mode === 'auto' &&
+                          canManualAdjust(reports[file.id])
+                        "
+                      >
                         <button
                           type="button"
                           class="card-button"
-                          :disabled="saving !== null"
+                          :disabled="saving !== null || rerunning !== null"
                           @click="rotate(file)"
                         >
                           转一下{{ reports[file.id].rotation ? `（${reports[file.id].rotation}°）` : '' }}
@@ -367,7 +448,7 @@ function markFailed(fileId: string): void {
                           v-if="reports[file.id].suggested.split || reports[file.id].split || reports[file.id].split_available"
                           type="button"
                           class="card-button"
-                          :disabled="saving !== null"
+                          :disabled="saving !== null || rerunning !== null"
                           @click="toggleSplit(file)"
                         >
                           {{ reports[file.id].split ? '不拆分' : '拆成两页' }}
@@ -376,7 +457,7 @@ function markFailed(fileId: string): void {
                           v-if="reports[file.id].suggested.crop || reports[file.id].crop"
                           type="button"
                           class="card-button"
-                          :disabled="saving !== null"
+                          :disabled="saving !== null || rerunning !== null"
                           @click="toggleCrop(file)"
                         >
                           {{ reports[file.id].crop ? '不裁边' : '裁到纸边' }}
@@ -384,7 +465,7 @@ function markFailed(fileId: string): void {
                         <button
                           type="button"
                           class="card-button"
-                          :disabled="saving !== null"
+                          :disabled="saving !== null || rerunning !== null"
                           @click="openCorners(file)"
                         >
                           {{ reports[file.id].corners ? '修改四角' : '手动四角' }}

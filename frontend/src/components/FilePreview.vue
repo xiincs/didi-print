@@ -22,7 +22,11 @@ let requestSeq = 0;
 const isImage = computed(() => props.file?.kind === 'image');
 const canAdjust = computed(() => props.allowAdjust);
 const showToggle = computed(
-  () => isImage.value && report.value?.analyzed && report.value.mode === 'auto',
+  () =>
+    isImage.value &&
+    report.value?.analyzed &&
+    report.value.mode === 'auto' &&
+    report.value.verdict === 'printable',
 );
 const effectivePageCount = computed(() => {
   if (!isImage.value) {
@@ -119,12 +123,140 @@ const pageSrc = computed(() => {
   return api.filePageUrl(props.file.id, page.value);
 });
 
+// 切换文件、页码或原图/AI 版本后，缩放状态回到默认。
+watch(pageSrc, () => {
+  resetView();
+});
+
 const canPrev = computed(() => page.value > 1);
 const canNext = computed(() => page.value < effectivePageCount.value);
 
+// 预览画布：滚轮以光标为中心缩放，按住拖动平移，双击重置。
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 8;
+
+const scale = ref(1);
+const offsetX = ref(0);
+const offsetY = ref(0);
+const dragging = ref(false);
+let dragPointerId: number | null = null;
+let dragStartX = 0;
+let dragStartY = 0;
+let dragOriginX = 0;
+let dragOriginY = 0;
+
+const canZoom = computed(
+  () => Boolean(props.file) && !loading.value && !error.value && effectivePageCount.value > 0,
+);
+const canZoomIn = computed(() => scale.value < MAX_SCALE - 1e-3);
+const canZoomOut = computed(() => scale.value > MIN_SCALE + 1e-3);
+const zoomPercent = computed(() => Math.round(scale.value * 100));
+const imageStyle = computed(() => ({
+  transform: `translate(${offsetX.value}px, ${offsetY.value}px) scale(${scale.value})`,
+}));
+
+function clampScale(value: number): number {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
+}
+
+function zoomAt(nextScale: number, anchorX: number, anchorY: number): void {
+  const next = clampScale(nextScale);
+  if (Math.abs(next - scale.value) < 1e-4) {
+    return;
+  }
+  const ratio = next / scale.value;
+  offsetX.value = anchorX - ratio * (anchorX - offsetX.value);
+  offsetY.value = anchorY - ratio * (anchorY - offsetY.value);
+  scale.value = next;
+}
+
+function zoomBy(factor: number): void {
+  zoomAt(scale.value * factor, 0, 0);
+}
+
+function resetView(): void {
+  scale.value = 1;
+  offsetX.value = 0;
+  offsetY.value = 0;
+}
+
+function onWheel(event: WheelEvent): void {
+  if (!canZoom.value) {
+    return;
+  }
+  const target = event.currentTarget as HTMLElement | null;
+  if (!target) {
+    return;
+  }
+  event.preventDefault();
+  const rect = target.getBoundingClientRect();
+  const anchorX = event.clientX - (rect.left + rect.width / 2);
+  const anchorY = event.clientY - (rect.top + rect.height / 2);
+  zoomAt(scale.value * Math.exp(-event.deltaY * 0.0015), anchorX, anchorY);
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!canZoom.value || event.button !== 0) {
+    return;
+  }
+  const target = event.currentTarget as HTMLElement | null;
+  if (!target) {
+    return;
+  }
+  dragPointerId = event.pointerId;
+  dragging.value = true;
+  dragStartX = event.clientX;
+  dragStartY = event.clientY;
+  dragOriginX = offsetX.value;
+  dragOriginY = offsetY.value;
+  target.setPointerCapture(event.pointerId);
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging.value || event.pointerId !== dragPointerId) {
+    return;
+  }
+  offsetX.value = dragOriginX + (event.clientX - dragStartX);
+  offsetY.value = dragOriginY + (event.clientY - dragStartY);
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (event.pointerId !== dragPointerId) {
+    return;
+  }
+  const target = event.currentTarget as HTMLElement | null;
+  if (target?.hasPointerCapture(event.pointerId)) {
+    target.releasePointerCapture(event.pointerId);
+  }
+  dragPointerId = null;
+  dragging.value = false;
+}
+
 const actionsText = computed(() => {
-  const actions = report.value?.actions?.filter(Boolean) ?? [];
-  return actions.length ? actions.join(' · ') : '按原样打印';
+  const current = report.value;
+  if (!current) {
+    return '按原图打印';
+  }
+  if (current.mode === 'original') {
+    return '按原图打印';
+  }
+  if (current.ai_pending) {
+    return 'AI 正在识别图片…';
+  }
+  if (current.verdict === 'clean') {
+    return '白底黑字数字图，无需优化';
+  }
+  if (current.verdict === 'other') {
+    return '非学习内容';
+  }
+  if (current.verdict === 'unreadable') {
+    return '图片太模糊或太暗，建议重拍';
+  }
+  if (current.summary) {
+    return current.summary;
+  }
+  const actions = current.actions.filter(Boolean);
+  return actions.length ? actions.join(' · ') : '按原图打印';
 });
 
 const warningText = computed(() => {
@@ -225,7 +357,7 @@ const summary = computed(() => {
             :class="{ active: variant === 'processed' }"
             @click="setVariant('processed')"
           >
-            优化后
+            AI 整理后
           </button>
           <button
             type="button"
@@ -239,14 +371,49 @@ const summary = computed(() => {
     </header>
 
     <div v-if="props.file" class="preview-body">
-      <div class="canvas">
+      <div
+        class="canvas"
+        :class="{ zoomable: canZoom, dragging }"
+        :title="canZoom ? '滚轮缩放，拖动平移，双击重置' : undefined"
+        @wheel="onWheel"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @dblclick="resetView"
+      >
         <img
           v-if="!loading && !error && effectivePageCount > 0"
           :src="pageSrc"
           :alt="`${props.file.name} 第 ${page} 页`"
+          :style="imageStyle"
+          draggable="false"
           @error="onImageError"
         />
-        <div v-else class="placeholder">
+        <div v-if="canZoom" class="zoom-tools" @pointerdown.stop @dblclick.stop>
+          <button
+            type="button"
+            aria-label="缩小"
+            title="缩小"
+            :disabled="!canZoomOut"
+            @click="zoomBy(1 / 1.25)"
+          >
+            −
+          </button>
+          <button type="button" class="zoom-reset" title="重置缩放" @click="resetView">
+            {{ zoomPercent }}%
+          </button>
+          <button
+            type="button"
+            aria-label="放大"
+            title="放大"
+            :disabled="!canZoomIn"
+            @click="zoomBy(1.25)"
+          >
+            +
+          </button>
+        </div>
+        <div v-if="loading || Boolean(error) || effectivePageCount <= 0" class="placeholder">
           <LoadingSpinner v-if="loading" :size="30" label="正在加载预览" />
           <AppIcon v-else name="file" :size="46" />
           <p v-if="loading">
@@ -288,7 +455,7 @@ const summary = computed(() => {
             用原图
           </button>
           <button v-else type="button" class="text-button" @click="restoreAuto">
-            恢复自动
+            恢复 AI 结果
           </button>
           <button
             v-if="canAdjust"
@@ -403,6 +570,16 @@ const summary = computed(() => {
   display: grid;
   place-items: center;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.canvas.zoomable {
+  cursor: grab;
+}
+
+.canvas.dragging {
+  cursor: grabbing;
 }
 
 .canvas img {
@@ -413,6 +590,55 @@ const summary = computed(() => {
   object-fit: contain;
   border-radius: 0;
   background: transparent;
+  transform-origin: center;
+  will-change: transform;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.zoom-tools {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2px 10px rgba(24, 65, 115, 0.14);
+  backdrop-filter: blur(4px);
+}
+
+.zoom-tools button {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #3f6f9f;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.zoom-tools button:hover:not(:disabled) {
+  background: #eef5ff;
+  color: #2f7cf6;
+}
+
+.zoom-tools button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.zoom-tools .zoom-reset {
+  min-width: 48px;
+  font-size: 11px;
+  color: #5f7f9f;
 }
 
 .placeholder {

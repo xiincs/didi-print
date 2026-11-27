@@ -323,16 +323,6 @@ async function printIt(): Promise<void> {
             <h2>描述内容</h2>
           </div>
           <div class="panel-head-actions">
-            <button
-              v-if="canReadWechat"
-              type="button"
-              class="wechat-button"
-              :disabled="generating || capturingWechat"
-              @click="openWechatConfirm"
-            >
-              <AppIcon name="file" :size="15" />
-              获取文件传输助手内容
-            </button>
             <button type="button" class="ghost-button" :disabled="generating" @click="restart">
               重新开始
             </button>
@@ -669,31 +659,6 @@ async function printIt(): Promise<void> {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.wechat-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1.5px solid #9fc8fb;
-  background: #eef5ff;
-  color: #245f9e;
-  border-radius: 7px;
-  padding: 7px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.wechat-button:hover:not(:disabled) {
-  background: #e2efff;
-  border-color: #7fb5f8;
-}
-
-.wechat-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .wechat-cta {

@@ -6,9 +6,11 @@ import type {
   CustomDocument,
   CustomPrompt,
   FileItem,
+  FileList,
   FilePages,
   ImageAdjustmentPatch,
   ImageReport,
+  PendingImageReview,
   PoemHit,
   PoemOptions,
   PoemSearchResult,
@@ -17,17 +19,41 @@ import type {
   PrinterInfo,
   SystemStatus,
   WechatDetection,
-  WechatSessions,
   WechatTextCaptureResult,
 } from '../types';
 
 export class ApiError extends Error {
   status: number;
+  code: string | null;
+  detail: Record<string, unknown> | null;
 
-  constructor(message: string, status: number) {
+  constructor(
+    message: string,
+    status: number,
+    code: string | null = null,
+    detail: Record<string, unknown> | null = null,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+
+  pendingReview(): PendingImageReview | null {
+    if (this.code !== 'image_review_pending' || !this.detail) {
+      return null;
+    }
+    const detail = this.detail;
+    return {
+      code: 'image_review_pending',
+      message: String(detail.message ?? this.message),
+      count: Number(detail.count ?? 0),
+      file_ids: Array.isArray(detail.file_ids)
+        ? detail.file_ids.map(String)
+        : [],
+      names: Array.isArray(detail.names) ? detail.names.map(String) : [],
+    };
   }
 }
 
@@ -40,20 +66,32 @@ function detailToText(detail: unknown): string {
       .map((item) => (typeof item === 'object' && item && 'msg' in item ? String(item.msg) : String(item)))
       .join('；');
   }
+  if (typeof detail === 'object' && detail) {
+    const message = (detail as { message?: unknown }).message;
+    if (message) {
+      return String(message);
+    }
+  }
   return '请求失败，请稍后重试。';
 }
 
 async function responseError(response: Response): Promise<ApiError> {
   let message = `请求失败（${response.status}）`;
+  let code: string | null = null;
+  let detail: Record<string, unknown> | null = null;
   try {
     const payload = (await response.json()) as { detail?: unknown };
     if (payload.detail !== undefined) {
       message = detailToText(payload.detail);
+      if (typeof payload.detail === 'object' && payload.detail) {
+        detail = payload.detail as Record<string, unknown>;
+        code = typeof detail.code === 'string' ? detail.code : null;
+      }
     }
   } catch {
     // 保留默认消息
   }
-  return new ApiError(message, response.status);
+  return new ApiError(message, response.status, code, detail);
 }
 
 function offlineError(): ApiError {
@@ -85,16 +123,16 @@ export interface PrintSubmitPayload {
   options: PrintOptions;
   confirmation_token: string;
   idempotency_key?: string;
+  allow_pending?: boolean;
 }
 
 export const api = {
-  async listFiles(limit = 50, includeAllImages = false): Promise<FileItem[]> {
+  async listFiles(limit = 50, includeAllImages = false): Promise<FileList> {
     const params = new URLSearchParams({ limit: String(limit) });
     if (includeAllImages) {
       params.set('include_all_images', 'true');
     }
-    const data = await request<{ files: FileItem[] }>(`/api/files?${params.toString()}`);
-    return data.files;
+    return request<FileList>(`/api/files?${params.toString()}`);
   },
 
   async uploadFile(file: File): Promise<FileItem> {
@@ -112,23 +150,12 @@ export const api = {
     return (await response.json()) as FileItem;
   },
 
-  async wechatSessions(): Promise<WechatSessions> {
-    return request<WechatSessions>('/api/wechat/sessions');
-  },
-
   async wechatDetection(): Promise<WechatDetection> {
     return request<WechatDetection>('/api/wechat/detection');
   },
 
   async rescanWechat(): Promise<WechatDetection> {
     return request<WechatDetection>('/api/wechat/rescan', { method: 'POST' });
-  },
-
-  async setAcceptedSessions(keys: string[]): Promise<WechatSessions> {
-    return request<WechatSessions>('/api/wechat/sessions/accepted', {
-      method: 'PUT',
-      body: JSON.stringify({ keys }),
-    });
   },
 
   async filePages(fileId: string): Promise<FilePages> {
@@ -167,6 +194,12 @@ export const api = {
     return request<ImageReport>(`/api/files/${fileId}/image-adjustment`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  },
+
+  async rerunImageOptimize(fileId: string): Promise<ImageReport> {
+    return request<ImageReport>(`/api/files/${fileId}/image-optimize`, {
+      method: 'POST',
     });
   },
 
@@ -211,6 +244,7 @@ export const api = {
     fileIds: string[],
     options: PrintOptions,
     idempotencyKey?: string,
+    allowPending = false,
   ): Promise<PrintJob> {
     return request<PrintJob>('/api/print/jobs/direct', {
       method: 'POST',
@@ -218,6 +252,7 @@ export const api = {
         file_ids: fileIds,
         options,
         idempotency_key: idempotencyKey ?? null,
+        allow_pending: allowPending,
       }),
     });
   },

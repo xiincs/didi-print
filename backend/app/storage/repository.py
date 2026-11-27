@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -110,12 +109,12 @@ class FileRepository:
         *,
         since: datetime | None = None,
         statuses: list[FileStatus] | None = None,
-        image_sessions: list[str] | None = None,
+        include_hidden_images: bool = False,
     ) -> list[FileRecord]:
-        """列出最近文件；``image_sessions`` 非 None 时只保留指定会话的微信图片。
+        """列出最近文件。
 
-        文档与没有会话标识的旧图片始终保留：文档路径里没有会话信息，
-        旧图片无法归类，隐藏它们只会让用户找不到文件。
+        默认隐藏被 Agent 判断为 ``other``（非学习内容）的图片；文档不受影响。
+        ``include_hidden_images=True`` 用于“查看全部图片”和后台补扫。
         """
         clauses: list[str] = []
         params: list[object] = []
@@ -126,16 +125,11 @@ class FileRepository:
             placeholders = ",".join("?" for _ in statuses)
             clauses.append(f"status IN ({placeholders})")
             params.extend(item.value for item in statuses)
-        if image_sessions is not None:
-            session = "json_extract(meta_json, '$.wechat_session')"
-            clause = (
-                f"(kind <> 'image' OR {session} IS NULL OR {session} = ''"
+        if not include_hidden_images:
+            clauses.append(
+                "(kind <> 'image' OR COALESCE("
+                "json_extract(meta_json, '$.image_ai.verdict'), '') <> 'other')"
             )
-            if image_sessions:
-                placeholders = ",".join("?" for _ in image_sessions)
-                clause += f" OR {session} IN ({placeholders})"
-                params.extend(image_sessions)
-            clauses.append(f"{clause})")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         with self.db.lock:
@@ -144,35 +138,19 @@ class FileRepository:
             ).fetchall()
         return [self._row_to_model(row) for row in rows]
 
-    def list_image_sessions(self) -> list[dict[str, Any]]:
-        """汇总微信图片的会话：每张图数与最新文件，按最近时间倒序。"""
+    def count_hidden_images(self) -> int:
+        """被 Agent 判断为其他内容、默认收起的图片数量。"""
         with self.db.lock:
-            rows = self.db.connection.execute(
+            row = self.db.connection.execute(
                 """
-                SELECT id, discovered_at, meta_json
-                  FROM files
-                 WHERE kind = ? AND status <> ?
-                 ORDER BY discovered_at DESC
+                SELECT COUNT(*) AS n FROM files
+                 WHERE kind = ?
+                   AND status <> ?
+                   AND json_extract(meta_json, '$.image_ai.verdict') = 'other'
                 """,
                 (FileKind.IMAGE.value, FileStatus.DELETED.value),
-            ).fetchall()
-
-        sessions: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            key = _load(row["meta_json"]).get("wechat_session")
-            if not isinstance(key, str) or not key:
-                continue
-            entry = sessions.get(key)
-            if entry is None:
-                sessions[key] = {
-                    "key": key,
-                    "image_count": 1,
-                    "latest_at": row["discovered_at"],
-                    "latest_file_id": row["id"],
-                }
-            else:
-                entry["image_count"] += 1
-        return list(sessions.values())
+            ).fetchone()
+        return int(row["n"]) if row else 0
 
     def patch_meta(self, file_id: str, **updates: Any) -> dict[str, Any] | None:
         """合并少量 meta 字段（图片分析报告、单张调整设置等）。"""
@@ -420,35 +398,23 @@ class PreferenceRepository:
 
 
 class VisibleFileCatalog:
-    """给 Agent 的文件视图：隐藏未接收会话的微信图片。
+    """给 Agent 的文件视图：隐藏 Agent 判定为非学习内容的图片。
 
     家人看到的列表和语音/文字指令操作的文件必须一致，否则“打印最新”
-    可能打到工作群的图片。
+    可能打到自拍或无关截图。文档不受影响。
     """
 
-    def __init__(
-        self,
-        files: FileRepository,
-        accepted_sessions: Callable[[], list[str]],
-    ) -> None:
+    def __init__(self, files: FileRepository) -> None:
         self._files = files
-        self._accepted = accepted_sessions
 
     def list_recent(self, limit: int = 50) -> list[FileRecord]:
-        accepted = self._accepted()
-        return self._files.list_recent(
-            limit=limit,
-            image_sessions=accepted if accepted else None,
-        )
+        return self._files.list_recent(limit=limit, include_hidden_images=False)
 
     def get(self, file_id: str) -> FileRecord | None:
         record = self._files.get(file_id)
         if record is None or record.kind is not FileKind.IMAGE:
             return record
-        accepted = self._accepted()
-        if not accepted:
-            return record
-        session = record.meta.get("wechat_session")
-        if isinstance(session, str) and session and session not in accepted:
+        meta = record.meta.get("image_ai")
+        if isinstance(meta, dict) and meta.get("verdict") == "other":
             return None
         return record

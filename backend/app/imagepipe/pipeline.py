@@ -1,21 +1,28 @@
-"""图片打印流水线：分析 → 调整 → 多页图片 → A4 PDF。"""
+"""图片打印流水线：Agent 计划 → 多页图片 → A4 PDF。
+
+生产路径只使用 Agent 落库的 ``image_ai.plan`` 和用户手动调整；没有 Agent 结果
+或 Agent 失败时按原图打印，不再用本地规则自动裁剪/增强。
+"""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 
 from app.config import Settings
-from app.imagepipe.adjust import (
-    ImageAdjustment,
-    build_plan,
-    pil_pages_to_pdf,
-    render_file_pages,
+from app.imagepipe.adjust import pil_pages_to_pdf
+from app.imagepipe.edit import render_file_plan
+from app.imagepipe.edit_plan import (
+    EditPlan,
+    EffectivePlan,
+    EnhancePlan,
+    ImageAIResult,
+    resolve_effective_plan,
 )
-from app.imagepipe.analysis import ImageReport, analyze_image, report_from_meta
 from app.imagepipe.enhance import save_debug_image
 
 logger = logging.getLogger(__name__)
@@ -28,22 +35,18 @@ class ImagePipelineError(RuntimeError):
 @dataclass(frozen=True)
 class ImageInput:
     path: Path
-    report: ImageReport | None = None
-    adjustment: ImageAdjustment = field(default_factory=ImageAdjustment)
+    # 直接保存文件 meta，预览/打印共用同一份 image_ai + image_adjustment。
+    meta: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_record(cls, path: Path, meta: dict | None) -> ImageInput:
-        return cls(
-            path=path,
-            report=report_from_meta(meta),
-            adjustment=ImageAdjustment.from_meta(meta),
-        )
+    def from_record(cls, path: Path, meta: dict[str, Any] | None) -> ImageInput:
+        return cls(path=path, meta=meta or {})
 
 
 @dataclass(frozen=True)
 class ImageItemResult:
     source: Path
-    report: ImageReport | None
+    ai: ImageAIResult | None
     page_paths: list[Path] = field(default_factory=list)
     error: str | None = None
     actions: list[str] = field(default_factory=list)
@@ -81,7 +84,7 @@ class ImagePipeline:
         grayscale: bool | None = None,
         enhance: bool | None = None,
     ) -> ImagePipelineResult:
-        """兼容旧调用：默认自动判断，不读取数据库中的调整设置。"""
+        """兼容旧调用：没有 meta 时按原图处理。"""
         inputs = [ImageInput(path=path) for path in image_paths]
         return self.process_items(
             inputs, output_pdf, grayscale=grayscale, enhance=enhance
@@ -109,42 +112,45 @@ class ImagePipeline:
         warnings: list[str] = []
 
         for index, item in enumerate(items, start=1):
-            report = item.report
-            if report is None:
-                try:
-                    report = analyze_image(item.path, self.settings)
-                except Exception:
-                    logger.exception("图片分析失败，按原图处理: %s", item.path)
-                    report = None
-
-            plan = build_plan(report, item.adjustment, self.settings)
+            effective = resolve_effective_plan(item.meta, settings=self.settings)
+            plan = effective.plan
             if enhance is False:
-                plan = replace(plan, enhance=False)
+                plan = replace(plan, enhance=EnhancePlan())
+            if effective.original:
+                plan = EditPlan.identity()
+            ai = effective.ai
 
             try:
-                rendered = render_file_pages(
+                rendered = render_file_plan(
                     item.path,
-                    report,
                     plan,
+                    manual_corners=(
+                        None if effective.original else effective.manual_corners
+                    ),
                     max_long_edge=config.max_long_edge_px,
                     grayscale=use_gray,
                 )
             except Exception:
                 logger.exception("图片处理失败，按原图处理: %s", item.path)
                 try:
-                    rendered = render_file_pages(
+                    rendered = render_file_plan(
                         item.path,
-                        None,
-                        build_plan(None, ImageAdjustment(mode="original"), self.settings),
+                        EditPlan.identity(),
                         max_long_edge=config.max_long_edge_px,
                         grayscale=use_gray,
                     )
-                    warnings.append(f"{item.path.name}：自动调整失败，已按原图打印。")
+                    warnings.append(f"{item.path.name}：AI 整理失败，已按原图打印。")
+                    effective = EffectivePlan(
+                        plan=EditPlan.identity(),
+                        adjustment=effective.adjustment,
+                        original=True,
+                        ai=ai,
+                    )
                 except Exception as exc:
                     results.append(
                         ImageItemResult(
                             source=item.path,
-                            report=report,
+                            ai=ai,
                             error=f"处理失败：{exc}",
                         )
                     )
@@ -163,15 +169,26 @@ class ImagePipeline:
             results.append(
                 ImageItemResult(
                     source=item.path,
-                    report=report,
+                    ai=ai,
                     page_paths=page_paths,
-                    actions=plan.actions,
+                    actions=effective.actions,
                 )
             )
-            if report is not None:
+            if ai is not None:
                 warnings.extend(
-                    f"{item.path.name}：{issue.message}" for issue in report.issues
+                    f"{item.path.name}：{warning}" for warning in ai.warnings
                 )
+            if ai is not None and ai.status == "failed" and ai.error:
+                warnings.append(
+                    f"{item.path.name}：AI 整理未完成，"
+                    + (
+                        "已按当前效果打印。"
+                        if not effective.plan.is_identity
+                        else "已按原图打印。"
+                    )
+                )
+            if ai is None:
+                warnings.append(f"{item.path.name}：还没完成 AI 识别，已按原图打印。")
 
         if not pages:
             raise ImagePipelineError("这批图片都无法处理，请重新拍照或发送原图。")

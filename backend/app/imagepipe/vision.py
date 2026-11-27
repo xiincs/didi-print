@@ -1,9 +1,7 @@
-"""可选的 DeepSeek 视觉辅助。
+"""旧版一次性 DeepSeek 视觉辅助（已废弃）。
 
-只在本机规则难以判断的“横拍单页文档”上使用：
-- 图片会降采样到约 1024px、JPEG 压缩后再上传，减少 token；
-- 关闭 ``image.vision_assist`` 后完全不联网，全部本机处理；
-- 任何失败都返回 ``None``，调用方按本机分析结果继续，不阻塞打印。
+v0.7 起由 :mod:`app.imagepipe.editor_agent` 的多轮视觉 Agent 取代；
+本模块仅保留给旧测试/诊断，生产路径不再调用。
 """
 
 from __future__ import annotations

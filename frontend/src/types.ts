@@ -3,6 +3,22 @@ export interface FilePages {
   kind: string;
 }
 
+export type ImageVerdict =
+  | 'clean'
+  | 'printable'
+  | 'other'
+  | 'unreadable'
+  | 'uncertain';
+
+export type ImageAIStatus =
+  | 'queued'
+  | 'reviewing'
+  | 'optimizing'
+  | 'ready'
+  | 'rejected'
+  | 'failed'
+  | 'skipped';
+
 export interface ImageSummary {
   analyzed: boolean;
   needs_attention: boolean;
@@ -12,6 +28,11 @@ export interface ImageSummary {
   mode: 'auto' | 'original';
   summary: string;
   revision: string;
+  ai_status: ImageAIStatus;
+  verdict: ImageVerdict | null;
+  reason: string;
+  warnings: string[];
+  hidden: boolean;
 }
 
 export interface FileItem {
@@ -58,6 +79,13 @@ export interface ImageReport {
     split: boolean;
     rotation: number;
   };
+  ai_status: ImageAIStatus;
+  verdict: ImageVerdict | null;
+  reason: string;
+  summary: string;
+  warnings: string[];
+  ai_pending: boolean;
+  hidden: boolean;
 }
 
 export interface ImageAdjustmentPatch {
@@ -68,18 +96,17 @@ export interface ImageAdjustmentPatch {
   corners?: number[][] | null;
 }
 
-export interface WechatSession {
-  key: string;
-  image_count: number;
-  latest_at: string | null;
-  latest_file_id: string | null;
-  accepted: boolean;
+export interface FileList {
+  files: FileItem[];
+  hidden_image_count: number;
 }
 
-export interface WechatSessions {
-  accepted: string[];
-  sessions: WechatSession[];
-  hidden_count: number;
+export interface PendingImageReview {
+  code: 'image_review_pending';
+  message: string;
+  count: number;
+  file_ids: string[];
+  names: string[];
 }
 
 export interface PrintOptions {

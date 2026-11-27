@@ -44,14 +44,42 @@ def _load_records(runtime: RuntimeDep, file_ids: list[str]) -> list[FileRecord]:
                 status_code=409,
                 detail=f"“{record.display_name}”现在不能打印，请重新放入文件。",
             )
-        if record.kind is FileKind.IMAGE:
-            # 打印前确保分析结果和逐张调整已落库，打印流水线只读取结果。
-            runtime.image_analysis.analyze(record.id)
-            refreshed = runtime.file_repo.get(record.id)
-            if refreshed is not None:
-                record = refreshed
         records.append(record)
     return records
+
+
+def _pending_reviews(runtime: RuntimeDep, records: list[FileRecord]) -> list[FileRecord]:
+    return [
+        record
+        for record in records
+        if record.kind is FileKind.IMAGE and runtime.image_review.is_pending(record)
+    ]
+
+
+def _check_pending(
+    runtime: RuntimeDep,
+    records: list[FileRecord],
+    *,
+    allow_pending: bool,
+) -> None:
+    if allow_pending:
+        return
+    pending = _pending_reviews(runtime, records)
+    if not pending:
+        return
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "image_review_pending",
+            "message": (
+                f"还有 {len(pending)} 张图片正在 AI 整理，"
+                "要等完成后再打印，还是按当前效果直接打印？"
+            ),
+            "count": len(pending),
+            "file_ids": [record.id for record in pending],
+            "names": [record.display_name for record in pending],
+        },
+    )
 
 
 async def _prepare_and_submit(
@@ -125,6 +153,7 @@ async def submit_job(payload: PrintSubmitRequest, runtime: RuntimeDep) -> PrintJ
         raise HTTPException(status_code=409, detail="打印设置已经变化，请重新确认。")
 
     records = _load_records(runtime, payload.file_ids)
+    _check_pending(runtime, records, allow_pending=payload.allow_pending)
     job = await _prepare_and_submit(
         runtime, records, payload.options, payload.idempotency_key
     )
@@ -153,6 +182,7 @@ async def submit_direct(payload: PrintDirectRequest, runtime: RuntimeDep) -> Pri
             return PrintJobOut.from_record(existing)
 
     records = _load_records(runtime, payload.file_ids)
+    _check_pending(runtime, records, allow_pending=payload.allow_pending)
     job = await _prepare_and_submit(
         runtime, records, payload.options, payload.idempotency_key
     )

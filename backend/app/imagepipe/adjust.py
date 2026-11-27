@@ -1,7 +1,8 @@
-"""图片调整计划与渲染：旋转、透视裁纸、双页拆分、去阴影、A4 排版。
+"""旧版图片调整计划与通用渲染原语：旋转、透视裁纸、双页拆分、去阴影、A4 排版。
 
-所有处理都在本机完成。裁纸是唯一可能“丢失内容”的动作，因此只在
-:mod:`app.imagepipe.analysis` 判定安全时默认执行；用户也可以随时切换为原图。
+v0.7 起生产预览/打印使用 :mod:`app.imagepipe.edit_plan` 的 Agent 计划；
+本模块保留透视裁切、白底归一、A4 合成等原语和旧测试，不再用本地规则
+自动决定裁剪/拆分。
 """
 
 from __future__ import annotations
@@ -360,12 +361,15 @@ def _warp_page(image: Image.Image, quad: PageQuad, max_long_edge: int) -> Image.
     return Image.fromarray(warped)
 
 
-def _normalize_document(image: Image.Image) -> Image.Image:
+def _normalize_document(image: Image.Image, *, force: bool = False) -> Image.Image:
     """把手机拍的纸面整理成“白底黑字”：去阴影、去灰底、压掉浅色横线。
 
     做法：用中值滤波估计纸张背景（中值对细笔画和横线不敏感），再用
     相对亮度做一条软阈值曲线——背景被推到纯白，笔画被压到黑色，
     同时保留一点灰度边缘，避免锯齿。输出为灰度图。
+
+    ``force=True`` 由图片 Agent 显式选择时使用：Agent 已经看过渲染结果，
+    因此跳过本机安全兜底；普通自动调用仍保留兜底，避免把桌面压成黑块。
     """
     if cv2 is None or np is None:  # pragma: no cover
         return image
@@ -373,14 +377,14 @@ def _normalize_document(image: Image.Image) -> Image.Image:
     height, width = gray.shape[:2]
     if height < 16 or width < 16:
         return image
-    if float(gray.mean()) < 45:
+    if not force and float(gray.mean()) < 45:
         # 深色背景（黑板等）不套用白底归一，避免把内容反相。
         return _enhance_photo(image)
 
     # 兜底：四边不都是纸面时不做整图白底黑字，防止把桌面/背景压成黑白噪声。
     # 正常裁到纸边的页面四边都是纸，不受影响。
     border = max(2, int(min(height, width) * 0.03))
-    if min(
+    if not force and min(
         float((gray[:border, :] >= 110).mean()),
         float((gray[height - border :, :] >= 110).mean()),
         float((gray[:, :border] >= 110).mean()),
@@ -471,10 +475,11 @@ def render_pages(
         page = _rotate(page, plan.rotation)
         if plan.enhance and report is not None:
             try:
-                if plan.cleanup:
-                    page = _normalize_document(page)
-                else:
-                    page = _enhance_photo(page)
+                page = (
+                    _normalize_document(page)
+                    if plan.cleanup
+                    else _enhance_photo(page)
+                )
             except Exception:
                 logger.exception("图片增强失败，改用原图")
         page = resize_long_edge(page, max_long_edge)

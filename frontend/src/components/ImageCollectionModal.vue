@@ -7,14 +7,12 @@ const props = defineProps<{
   open: boolean;
   images: FileItem[];
   busy?: boolean;
-  accepted?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
   print: [ids: string[]];
   review: [];
-  'toggle-accept': [accepted: boolean];
 }>();
 
 const MAX_PRINT_IMAGES = 20;
@@ -104,19 +102,9 @@ onBeforeUnmount(() => {
             <div>
               <h2>图片集</h2>
               <p>同一批收到的 {{ images.length }} 张图片，可多选后一起打印。</p>
-              <p v-if="groupKey" class="source-line">
-                来自一个微信群或私聊。
-                <button
-                  type="button"
-                  class="accept-button"
-                  :class="{ active: accepted }"
-                  @click="emit('toggle-accept', !accepted)"
-                >
-                  {{ accepted ? '已接收，点此取消' : '接收这个群/人的图片' }}
-                </button>
-              </p>
+              <p v-if="groupKey" class="source-line">同一批收到的图片。</p>
               <p v-if="analyzedCount" class="image-summary">
-                已自动优化 {{ analyzedCount - attentionCount }} 张
+                AI 已识别 {{ analyzedCount }} 张
                 <template v-if="attentionCount">
                   · {{ attentionCount }} 张建议看看
                 </template>

@@ -1,0 +1,452 @@
+"""Agent 编辑计划的本地渲染、度量与视觉工具。
+
+这里不调用模型，只负责把 :class:`EditPlan` 确定性地应用到原图，并生成
+给 Agent 看的预览/局部图。预览、打印、Agent 自己看到的画面都走同一套
+渲染代码，保证“看到的”和“打出来的”一致。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import logging
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageEnhance
+
+from app.imagepipe.adjust import _normalize_document, _warp_page
+from app.imagepipe.analysis import PageQuad
+from app.imagepipe.edit_plan import EditPlan, corners_bbox
+from app.imagepipe.enhance import open_image, resize_long_edge
+
+try:  # OpenCV 是正式依赖；缺失时退化为 Pillow 处理。
+    import cv2
+    import numpy as np
+except ImportError:  # pragma: no cover
+    cv2 = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+
+def _rotate_clockwise(image: Image.Image, degrees: int) -> Image.Image:
+    if degrees % 360 == 0:
+        return image
+    # PIL 正角度为逆时针；用户/Agent 语义是顺时针。
+    return image.rotate(
+        -(degrees % 360), expand=True, resample=Image.Resampling.BICUBIC
+    )
+
+
+def _deskew(image: Image.Image, angle: float) -> Image.Image:
+    """小角度摆正；保留页面白边，不裁到文字外框。"""
+    if abs(angle) < 0.05:
+        return image
+    fill = (255, 255, 255) if image.mode == "RGB" else 255
+    return image.rotate(
+        -float(angle),
+        expand=True,
+        resample=Image.Resampling.BICUBIC,
+        fillcolor=fill,
+    )
+
+
+def _crop_rect(image: Image.Image, box: tuple[float, float, float, float]) -> Image.Image:
+    width, height = image.size
+    x0, y0, x1, y1 = box
+    left = max(0, min(width - 1, int(round(x0 * width))))
+    top = max(0, min(height - 1, int(round(y0 * height))))
+    right = max(left + 1, min(width, int(round(x1 * width))))
+    bottom = max(top + 1, min(height, int(round(y1 * height))))
+    return image.crop((left, top, right, bottom))
+
+
+def _crop_quad(image: Image.Image, corners: tuple[tuple[float, float], ...]) -> Image.Image:
+    points = [[float(x), float(y)] for x, y in corners]
+    quad = PageQuad(
+        points=points,
+        confidence=1.0,
+        angle=0.0,
+        area_ratio=1.0,
+        perspective=0.0,
+    )
+    return _warp_page(image, quad, max(image.size))
+
+
+def _split_positions(ratios: tuple[float, ...] | None, pages: int) -> list[float]:
+    if ratios and len(ratios) == pages - 1:
+        return [float(item) for item in ratios]
+    return [index / pages for index in range(1, pages)]
+
+
+def _split_pages(image: Image.Image, plan: Any) -> list[Image.Image]:
+    split = plan.split
+    if not split.active:
+        return [image]
+    width, height = image.size
+    pages: list[Image.Image] = []
+    if split.mode == "columns":
+        points = [0.0, *_split_positions(split.ratios, split.pages), 1.0]
+        for left, right in zip(points, points[1:], strict=False):
+            pages.append(
+                image.crop(
+                    (
+                        int(round(left * width)),
+                        0,
+                        max(1, int(round(right * width))),
+                        height,
+                    )
+                )
+            )
+        return pages
+    if split.mode == "rows":
+        points = [0.0, *_split_positions(split.ratios, split.pages), 1.0]
+        for top, bottom in zip(points, points[1:], strict=False):
+            pages.append(
+                image.crop(
+                    (
+                        0,
+                        int(round(top * height)),
+                        width,
+                        max(1, int(round(bottom * height))),
+                    )
+                )
+            )
+        return pages
+    if split.mode == "grid":
+        for row in range(split.grid_rows):
+            for col in range(split.grid_cols):
+                left = int(round(col / split.grid_cols * width))
+                right = int(round((col + 1) / split.grid_cols * width))
+                top = int(round(row / split.grid_rows * height))
+                bottom = int(round((row + 1) / split.grid_rows * height))
+                pages.append(
+                    image.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
+                )
+        return pages
+    return [image]
+
+
+def _deshadow(image: Image.Image) -> Image.Image:
+    """去掉纸张阴影/灰底，保留笔画；输出灰度。"""
+    if cv2 is None or np is None:  # pragma: no cover
+        return image
+    gray = np.asarray(image.convert("L"))
+    height, width = gray.shape[:2]
+    if height < 16 or width < 16:
+        return image
+    scale = min(1.0, 640.0 / max(height, width))
+    if scale < 1.0:
+        small = cv2.resize(
+            gray,
+            (max(1, int(width * scale)), max(1, int(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        small = gray
+    sigma = max(3.0, min(31.0, min(small.shape[:2]) * 0.05))
+    background = cv2.GaussianBlur(small, (0, 0), sigma)
+    background = cv2.resize(
+        background, (width, height), interpolation=cv2.INTER_CUBIC
+    )
+    ratio = gray.astype("float32") / np.maximum(background.astype("float32"), 1.0)
+    corrected = np.clip(ratio * 220.0, 0.0, 255.0).astype("uint8")
+    return Image.fromarray(corrected)
+
+
+def _enhance_page(image: Image.Image, plan: EditPlan) -> Image.Image:
+    enhance = plan.enhance
+    page = image
+    if enhance.white_background:
+        page = _normalize_document(page, force=True)
+    elif enhance.deshadow:
+        page = _deshadow(page)
+    if abs(enhance.brightness - 1.0) > 0.01:
+        page = ImageEnhance.Brightness(page).enhance(enhance.brightness)
+    if abs(enhance.contrast - 1.0) > 0.01:
+        page = ImageEnhance.Contrast(page).enhance(enhance.contrast)
+    if abs(enhance.sharpness - 1.0) > 0.01:
+        page = ImageEnhance.Sharpness(page).enhance(enhance.sharpness)
+    return page
+
+
+def render_plan(
+    source: Image.Image,
+    plan: EditPlan,
+    *,
+    manual_corners: list[list[float]] | None = None,
+    max_long_edge: int | None = None,
+    grayscale: bool = False,
+) -> list[Image.Image]:
+    """按计划渲染出一页或多页；不负责 A4 画布。
+
+    ``manual_corners`` 是用户手动四角（原图坐标），存在时先裁原图再旋转，
+    与旧的图片检查单保持一致；否则按 Agent 计划“先旋转、再裁剪”。
+    """
+    image = source.convert("RGB")
+
+    if manual_corners:
+        try:
+            image = _crop_quad(
+                image,
+                tuple((float(x), float(y)) for x, y in manual_corners),
+            )
+        except Exception:
+            logger.exception("手动四角裁切失败，改用整张图片")
+        image = _rotate_clockwise(image, plan.rotation)
+    else:
+        image = _rotate_clockwise(image, plan.rotation)
+        if plan.crop.mode == "rect" and plan.crop.box is not None:
+            image = _crop_rect(image, plan.crop.box)
+        elif plan.crop.mode == "quad" and plan.crop.corners is not None:
+            image = _crop_quad(image, plan.crop.corners)
+
+    image = _deskew(image, plan.deskew)
+    pages = _split_pages(image, plan)
+
+    results: list[Image.Image] = []
+    for page in pages:
+        try:
+            page = _enhance_page(page, plan)
+        except Exception:
+            logger.exception("图片增强失败，改用原图")
+        if max_long_edge is not None:
+            page = resize_long_edge(page, max_long_edge)
+        if grayscale:
+            page = page.convert("L")
+        results.append(page)
+    return results
+
+
+def render_file_plan(
+    path: Path,
+    plan: EditPlan,
+    *,
+    manual_corners: list[list[float]] | None = None,
+    max_long_edge: int | None = None,
+    grayscale: bool = False,
+) -> list[Image.Image]:
+    source = open_image(path)
+    try:
+        return render_plan(
+            source,
+            plan,
+            manual_corners=manual_corners,
+            max_long_edge=max_long_edge,
+            grayscale=grayscale,
+        )
+    finally:
+        source.close()
+
+
+def measure_image(image: Image.Image) -> dict[str, float]:
+    """给 Agent 的本地指标；只作参考，不参与自动决策。"""
+    gray = np.asarray(image.convert("L")) if np is not None else None
+    if gray is None:  # pragma: no cover
+        return {}
+    if cv2 is not None:
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    else:  # pragma: no cover
+        sharpness = float(np.abs(np.diff(gray.astype("float32"), axis=0)).mean())
+    return {
+        "width": int(image.width),
+        "height": int(image.height),
+        "sharpness": round(sharpness, 1),
+        "brightness": round(float(gray.mean()), 1),
+        "contrast": round(float(gray.std()), 1),
+        "dark_ratio": round(float((gray < 64).mean()), 4),
+    }
+
+
+def measure_pages(pages: list[Image.Image]) -> list[dict[str, float]]:
+    return [measure_image(page) for page in pages]
+
+
+def encode_image(
+    image: Image.Image,
+    *,
+    format: str = "JPEG",
+    quality: int = 92,
+) -> tuple[str, str]:
+    buffer = io.BytesIO()
+    if format.upper() == "PNG":
+        image.save(buffer, "PNG", optimize=False)
+        mime = "image/png"
+    else:
+        image.convert("RGB").save(buffer, "JPEG", quality=quality)
+        mime = "image/jpeg"
+    return base64.b64encode(buffer.getvalue()).decode("ascii"), mime
+
+
+def source_for_llm(path: Path, *, max_edge: int = 0) -> tuple[str, str]:
+    """把原图交给视觉模型。
+
+    用户明确允许发送原图。JPEG/PNG 且 EXIF 方向正常时直接发送原始字节；
+    HEIC/WebP 等格式先按 EXIF 摆正再以全分辨率 JPEG 发送。
+    ``max_edge`` 默认为 0（原图）；只有调用方显式配置上限时才缩放。
+    """
+    try:
+        with Image.open(path) as probe:
+            image_format = (probe.format or "").upper()
+            exif = probe.getexif()
+            orientation = int(exif.get(274, 1) or 1) if exif else 1
+            original_size = probe.size
+        if max_edge <= 0 and image_format in {"JPEG", "PNG"} and orientation == 1:
+            mime = "image/jpeg" if image_format == "JPEG" else "image/png"
+            return base64.b64encode(path.read_bytes()).decode("ascii"), mime
+        if (
+            max_edge > 0
+            and image_format in {"JPEG", "PNG"}
+            and orientation == 1
+            and max(original_size) <= max_edge
+        ):
+            mime = "image/jpeg" if image_format == "JPEG" else "image/png"
+            return base64.b64encode(path.read_bytes()).decode("ascii"), mime
+    except Exception:
+        logger.debug("读取原图格式失败，转为全分辨率 JPEG: %s", path, exc_info=True)
+
+    image = open_image(path)
+    try:
+        if max_edge > 0 and max(image.size) > max_edge:
+            image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+        if image.mode not in {"RGB", "L"}:
+            image = image.convert("RGB")
+        buffer = io.BytesIO()
+        if image.mode == "L":
+            image.save(buffer, "PNG", optimize=False)
+            mime = "image/png"
+        else:
+            image.save(buffer, "JPEG", quality=95)
+            mime = "image/jpeg"
+        return base64.b64encode(buffer.getvalue()).decode("ascii"), mime
+    finally:
+        image.close()
+
+
+def _oriented_source(path: Path, rotation: int) -> Image.Image:
+    image = open_image(path)
+    try:
+        rotated = _rotate_clockwise(image, rotation)
+        return rotated.copy() if rotated is image else rotated
+    finally:
+        image.close()
+
+
+def _plan_crop_points(plan: EditPlan) -> list[tuple[float, float]]:
+    if plan.crop.mode == "rect" and plan.crop.box is not None:
+        x0, y0, x1, y1 = plan.crop.box
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    if plan.crop.mode == "quad" and plan.crop.corners is not None:
+        return [(float(x), float(y)) for x, y in plan.crop.corners]
+    return []
+
+
+def verify_crop_images(
+    path: Path,
+    plan: EditPlan,
+    *,
+    size: int = 512,
+) -> list[tuple[str, str, str]]:
+    """返回四个原图分辨率角部局部图，帮助 Agent 确认没有切字。
+
+    每条记录为 ``(label, base64, mime)``。裁剪线用红色画在局部图上。
+    """
+    points = _plan_crop_points(plan)
+    if len(points) != 4:
+        raise ValueError("当前没有可验证的裁剪框")
+    oriented = _oriented_source(path, plan.rotation)
+    try:
+        width, height = oriented.size
+        crops: list[tuple[str, str, str]] = []
+        labels = ["左上角", "右上角", "右下角", "左下角"]
+        pixel_points = [(x * width, y * height) for x, y in points]
+        for index, (px, py) in enumerate(pixel_points):
+            half = max(64, size // 2)
+            left = int(round(px - half))
+            top = int(round(py - half))
+            left = max(0, min(max(0, width - size), left))
+            top = max(0, min(max(0, height - size), top))
+            right = min(width, left + size)
+            bottom = min(height, top + size)
+            crop = oriented.crop((left, top, right, bottom)).convert("RGB")
+            draw = ImageDraw.Draw(crop)
+            # 画出整个裁剪多边形；PIL 会自动裁掉画布外的部分。
+            local = [(x - left, y - top) for x, y in pixel_points]
+            draw.line([*local, local[0]], fill=(230, 40, 30), width=3)
+            cx, cy = px - left, py - top
+            draw.ellipse(
+                (cx - 7, cy - 7, cx + 7, cy + 7),
+                outline=(230, 40, 30),
+                width=3,
+            )
+            data, mime = encode_image(crop, format="PNG")
+            crop.close()
+            crops.append((labels[index], data, mime))
+        return crops
+    finally:
+        oriented.close()
+
+
+def zoom_region(
+    path: Path,
+    plan: EditPlan,
+    *,
+    region: list[float],
+    source: str = "original",
+    page: int = 1,
+    max_px: int = 2048,
+) -> tuple[str, str, dict[str, float]]:
+    """从原图或当前渲染结果取一块 1:1 局部图，用于看小字/笔画。"""
+    if len(region) != 4:
+        raise ValueError("局部区域必须是 [左,上,右,下]")
+    x0, y0, x1, y1 = (float(item) for item in region)
+    x0, x1 = sorted((max(0.0, min(1.0, x0)), max(0.0, min(1.0, x1))))
+    y0, y1 = sorted((max(0.0, min(1.0, y0)), max(0.0, min(1.0, y1))))
+    if x1 - x0 < 0.005 or y1 - y0 < 0.005:
+        raise ValueError("局部区域太小")
+    if source == "current":
+        pages = render_file_plan(path, plan)
+        if page < 1 or page > len(pages):
+            for item in pages:
+                item.close()
+            raise ValueError(f"当前只有 {len(pages)} 页")
+        image = pages[page - 1]
+        for index, item in enumerate(pages):
+            if index != page - 1:
+                item.close()
+    else:
+        image = open_image(path)
+    try:
+        width, height = image.size
+        box = (
+            int(round(x0 * width)),
+            int(round(y0 * height)),
+            max(1, int(round(x1 * width))),
+            max(1, int(round(y1 * height))),
+        )
+        crop = image.crop(box).convert("RGB")
+        try:
+            if max(crop.size) > max_px:
+                crop.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+            data, mime = encode_image(crop, format="JPEG", quality=95)
+            meta = measure_image(crop)
+            meta.update(
+                {
+                    "region": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+                    "source": source,
+                }
+            )
+            return data, mime, meta
+        finally:
+            crop.close()
+    finally:
+        image.close()
+
+
+def plan_bbox(plan: EditPlan) -> tuple[float, float, float, float] | None:
+    if plan.crop.mode == "rect" and plan.crop.box is not None:
+        return plan.crop.box
+    if plan.crop.mode == "quad" and plan.crop.corners is not None:
+        return corners_bbox([[x, y] for x, y in plan.crop.corners])
+    return None

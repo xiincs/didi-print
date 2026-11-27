@@ -16,6 +16,7 @@ def settings(tmp_path) -> Settings:
     loaded.wechat.watch_dirs = []
     loaded.wechat.inbox_dir = tmp_path / "inbox"
     loaded.agent.enabled = False
-    # 测试保持纯本机：不允许调用外部视觉接口。
+    # 测试默认不联网：图片按原图处理；需要 AI 计划的测试直接写入 meta。
+    loaded.image.ai_review = False
     loaded.image.vision_assist = False
     return loaded

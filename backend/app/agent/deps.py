@@ -38,9 +38,14 @@ class ContentGateway(Protocol):
     ) -> tuple[Path, RenderedDocument]: ...
 
 
+class ImageReviewGateway(Protocol):
+    def is_pending(self, record: FileRecord) -> bool: ...
+
+
 @dataclass
 class AgentDeps:
     files: FileCatalog
     printer: PrinterGateway
     state: ConversationState
     content: ContentGateway | None = None
+    image_review: ImageReviewGateway | None = None

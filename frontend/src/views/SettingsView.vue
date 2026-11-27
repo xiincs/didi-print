@@ -4,14 +4,9 @@ import AppIcon from '../components/AppIcon.vue';
 import { api } from '../api/client';
 import { useAppStore } from '../stores/app';
 import type { WechatDetection } from '../types';
-import { formatTime, printerStateText } from '../utils/format';
+import { printerStateText } from '../utils/format';
 
 const store = useAppStore();
-
-const selectedKeys = ref<string[]>([]);
-const saving = ref(false);
-const saved = ref(false);
-const saveError = ref('');
 
 const customPrompt = ref('');
 const promptLoading = ref(true);
@@ -19,41 +14,10 @@ const promptSaving = ref(false);
 const promptSaved = ref(false);
 const promptError = ref('');
 
-const sources = computed(() => store.wechatSessions?.sessions ?? []);
-
 onMounted(async () => {
   void store.refreshStatus();
-  await Promise.all([store.loadWechatSessions(), loadCustomPrompt()]);
-  selectedKeys.value = [...store.acceptedSessions];
+  await loadCustomPrompt();
 });
-
-function selectAllSources(): void {
-  selectedKeys.value = sources.value.map((session) => session.key);
-}
-
-function clearSources(): void {
-  selectedKeys.value = [];
-}
-
-async function saveSources(): Promise<void> {
-  if (saving.value) {
-    return;
-  }
-  saving.value = true;
-  saveError.value = '';
-  try {
-    await store.setAcceptedSessions(selectedKeys.value);
-    selectedKeys.value = [...store.acceptedSessions];
-    saved.value = true;
-    window.setTimeout(() => {
-      saved.value = false;
-    }, 2000);
-  } catch (error) {
-    saveError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    saving.value = false;
-  }
-}
 
 async function loadCustomPrompt(): Promise<void> {
   promptLoading.value = true;
@@ -296,48 +260,13 @@ const capabilityText = computed(() => {
     <section class="card sources-card">
       <div class="card-title">
         <AppIcon name="image" :size="20" />
-        <h2>接收来源（微信图片）</h2>
+        <h2>图片自动识别</h2>
       </div>
       <p class="sources-help">
-        只显示勾选的群/人发来的图片；一个都不勾就显示全部。微信不提供群名，请按封面识别；学习群可以勾多个。文档不受影响。
+        所有图片会先由 AI 判断：作业、试卷、通知等学习内容会自动整理；
+        自拍、食物、与学习无关的截图等默认收起。需要查看或手动打印时，
+        点首页的“查看全部图片”即可，不需要事先设置接收的群/会话。
       </p>
-
-      <div v-if="sources.length" class="sources-tools">
-        <button type="button" class="mini-button" @click="selectAllSources">全选</button>
-        <button type="button" class="mini-button" @click="clearSources">清空</button>
-        <span class="sources-count">已选 {{ selectedKeys.length }} 个</span>
-      </div>
-
-      <div v-if="sources.length" class="sources">
-        <label v-for="(session, index) in sources" :key="session.key" class="source">
-          <input v-model="selectedKeys" type="checkbox" :value="session.key" />
-          <span class="source-cover">
-            <img
-              v-if="session.latest_file_id"
-              :src="`/api/files/${session.latest_file_id}/thumbnail`"
-              alt=""
-              loading="lazy"
-            />
-            <AppIcon v-else name="image" :size="22" />
-          </span>
-          <span class="source-text">
-            <strong>会话 {{ index + 1 }}</strong>
-            <small>
-              {{ session.image_count ? `${session.image_count} 张图片` : '暂时没有图片' }}
-              <template v-if="session.latest_at"> · 最近 {{ formatTime(session.latest_at) }}</template>
-            </small>
-          </span>
-        </label>
-      </div>
-      <p v-else class="sources-empty">还没有收到微信图片。收到后，这里会列出可以接收的群/人。</p>
-
-      <footer class="sources-foot">
-        <button type="button" class="save-button" :disabled="saving" @click="saveSources">
-          {{ saving ? '正在保存…' : '保存接收名单' }}
-        </button>
-        <span v-if="saved" class="saved-hint">已保存</span>
-        <span v-if="saveError" class="save-error">{{ saveError }}</span>
-      </footer>
     </section>
   </div>
 </template>

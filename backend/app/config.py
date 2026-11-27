@@ -127,13 +127,20 @@ class ImageSection(_Section):
     margin_mm: float = Field(default=10, ge=0, le=50)
     max_long_edge_px: int = Field(default=3000, ge=600, le=10000)
     enhance: bool = True
-    # 自动摆正/裁纸/去阴影；关闭后仍保留“按原图打印”，但不再自动处理。
-    auto_optimize: bool = True
-    split_two_page: Literal["auto", "always", "never"] = "auto"
     grayscale_for_mono: bool = True
     max_parallel: int = Field(default=1, ge=1, le=4)
-    # 可选：横拍单页文档看不清方向时，用 DeepSeek 视觉辅助判断方向/页数。
-    # 只发送降采样后的可疑图片；关闭后所有图片处理都在本机完成。
+    # 所有图片先由 DeepSeek 视觉 Agent 判断，再决定是否整理。
+    # 发送原图（可通过 ai_max_image_edge 显式限制，默认 0 = 不缩放）。
+    ai_review: bool = True
+    ai_timeout_seconds: float = Field(default=180, ge=10, le=600)
+    ai_max_steps: int = Field(default=14, ge=2, le=20)
+    ai_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
+    ai_max_pages: int = Field(default=4, ge=1, le=4)
+    ai_max_image_edge: int = Field(default=0, ge=0, le=8192)
+    # 以下字段是旧版本地规则流程的配置，保留用于兼容已有 config.yaml；
+    # 新流程不使用它们做决策。
+    auto_optimize: bool = True
+    split_two_page: Literal["auto", "always", "never"] = "auto"
     vision_assist: bool = False
     vision_max_edge_px: int = Field(default=1024, ge=512, le=2048)
 

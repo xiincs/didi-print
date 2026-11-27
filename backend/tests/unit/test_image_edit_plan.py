@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+from app.imagepipe.edit import render_file_plan, zoom_region
+from app.imagepipe.edit_plan import (
+    CropPlan,
+    EditPlan,
+    EnhancePlan,
+    ImageAIResult,
+    SplitPlan,
+    ai_revision,
+    resolve_effective_plan,
+)
+
+
+def _page(path: Path, *, width: int = 1000, height: int = 1400) -> Path:
+    image = Image.new("RGB", (width, height), (40, 42, 48))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((80, 100, width - 80, height - 100), fill=(250, 250, 248))
+    for index in range(8):
+        y = 200 + index * 120
+        draw.rectangle((150, y, width - 150, y + 26), fill=(25, 25, 28))
+    image.save(path, quality=92)
+    return path
+
+
+def test_plan_roundtrip_and_actions() -> None:
+    plan = EditPlan(
+        rotation=90,
+        crop=CropPlan.rect([0.05, 0.05, 0.95, 0.95]),
+        deskew=-1.5,
+        split=SplitPlan.columns(2),
+        enhance=EnhancePlan(contrast=1.2, sharpness=1.3, brightness=1.05),
+    )
+    restored = EditPlan.from_dict(plan.to_dict())
+    assert restored == plan
+    assert restored.page_count == 2
+    actions = plan.actions()
+    assert any("旋转" in item for item in actions)
+    assert any("拆成 2 页" in item for item in actions)
+    assert any("对比度" in item for item in actions)
+
+
+def test_split_modes_and_limits() -> None:
+    assert SplitPlan.columns(2).page_count == 2
+    assert SplitPlan.rows(3).page_count == 3
+    grid = SplitPlan.grid(2, 2)
+    assert grid.page_count == 4
+    assert grid.grid_rows == 2 and grid.grid_cols == 2
+    with pytest.raises(ValueError):
+        SplitPlan.columns(1)
+    with pytest.raises(ValueError):
+        SplitPlan.grid(2, 3)
+
+
+def test_crop_requires_meaningful_area() -> None:
+    with pytest.raises(ValueError):
+        CropPlan.rect([0.4, 0.4, 0.5, 0.5])
+    corners = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]]
+    crop = CropPlan.quad(corners)
+    assert crop.mode == "quad"
+    with pytest.raises(ValueError):
+        CropPlan.quad([[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]])
+
+
+def test_render_crop_rotation_split(settings, tmp_path) -> None:
+    source = _page(tmp_path / "page.jpg")
+    plan = EditPlan(
+        rotation=180,
+        crop=CropPlan.rect([0.05, 0.05, 0.95, 0.95]),
+        split=SplitPlan.columns(2),
+        enhance=EnhancePlan(contrast=1.2, sharpness=1.2),
+    )
+    pages = render_file_plan(source, plan, max_long_edge=1400)
+    try:
+        assert len(pages) == 2
+        # 每页都比原图窄（裁剪 + 左右拆分）。
+        assert all(page.width < 700 for page in pages)
+    finally:
+        for page in pages:
+            page.close()
+
+
+def test_zoom_region_validates_page(settings, tmp_path) -> None:
+    source = _page(tmp_path / "page.jpg")
+    data, mime, meta = zoom_region(
+        source, EditPlan(), region=[0.1, 0.1, 0.4, 0.4], source="original"
+    )
+    assert data
+    assert mime == "image/jpeg"
+    assert meta["source"] == "original"
+    with pytest.raises(ValueError):
+        zoom_region(
+            source,
+            EditPlan(),
+            region=[0.1, 0.1, 0.4, 0.4],
+            source="current",
+            page=2,
+        )
+
+
+def test_render_manual_corners(settings, tmp_path) -> None:
+    source = _page(tmp_path / "page.jpg")
+    corners = [[0.06, 0.05], [0.94, 0.05], [0.94, 0.95], [0.06, 0.95]]
+    pages = render_file_plan(
+        source,
+        EditPlan(enhance=EnhancePlan(contrast=1.1)),
+        manual_corners=corners,
+        max_long_edge=1200,
+    )
+    try:
+        assert len(pages) == 1
+        assert pages[0].width < 900
+        assert pages[0].height < 1300
+    finally:
+        for page in pages:
+            page.close()
+
+
+def test_effective_plan_manual_overrides() -> None:
+    ai = ImageAIResult(
+        status="ready",
+        verdict="printable",
+        plan=EditPlan(
+            rotation=90,
+            crop=CropPlan.rect([0.05, 0.05, 0.95, 0.95]),
+            split=SplitPlan.columns(2),
+        ),
+    )
+    meta = {"image_ai": ai.to_dict()}
+
+    effective = resolve_effective_plan(meta)
+    assert effective.page_count == 2
+    assert effective.rotation == 90
+
+    original = resolve_effective_plan(
+        {**meta, "image_adjustment": {"mode": "original"}}
+    )
+    assert original.original is True
+    assert original.page_count == 1
+    assert original.actions == ["按原图打印"]
+
+    no_split = resolve_effective_plan(
+        {**meta, "image_adjustment": {"split": "never"}}
+    )
+    assert no_split.page_count == 1
+
+    rotated = resolve_effective_plan(
+        {**meta, "image_adjustment": {"rotation": 180}}
+    )
+    assert rotated.rotation == 180
+
+    manual = resolve_effective_plan(
+        {
+            **meta,
+            "image_adjustment": {
+                "corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+            },
+        }
+    )
+    assert manual.manual_corners is not None
+    assert manual.plan.crop.active is False
+
+
+def test_clean_and_other_force_identity_plan() -> None:
+    for verdict in ("clean", "other", "unreadable", "uncertain"):
+        ai = ImageAIResult(
+            status="rejected" if verdict == "other" else "ready",
+            verdict=verdict,
+            plan=EditPlan(split=SplitPlan.columns(2)),
+        )
+        effective = resolve_effective_plan({"image_ai": ai.to_dict()})
+        assert effective.plan.is_identity
+        assert effective.page_count == 1
+
+    other = ImageAIResult(status="rejected", verdict="other")
+    assert other.hidden is True
+    unknown = ImageAIResult(status="failed")
+    assert unknown.needs_attention is True
+
+
+def test_revision_changes_with_plan() -> None:
+    first = ai_revision("abc", {"image_ai": {"version": 1, "status": "queued"}})
+    second = ai_revision(
+        "abc",
+        {
+            "image_ai": ImageAIResult(
+                status="ready",
+                verdict="printable",
+                plan=EditPlan(split=SplitPlan.columns(2)),
+            ).to_dict()
+        },
+    )
+    assert first != second

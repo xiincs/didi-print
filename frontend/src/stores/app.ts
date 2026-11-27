@@ -1,14 +1,15 @@
 import { defineStore } from 'pinia';
 import { api, ApiError } from '../api/client';
+import type { PrintSubmitPayload } from '../api/client';
 import type {
   AgentReply,
   ChatMessage,
   FileItem,
+  PendingImageReview,
   PrintJob,
   PrintOptions,
   PrinterInfo,
   SystemStatus,
-  WechatSessions,
 } from '../types';
 
 let socket: WebSocket | null = null;
@@ -26,6 +27,17 @@ function printResultText(job: PrintJob): string {
   return '';
 }
 
+function isPendingStatus(status: string | undefined): boolean {
+  return status === 'queued' || status === 'reviewing' || status === 'optimizing';
+}
+
+interface PendingPrintState extends PendingImageReview {
+  kind: 'direct' | 'submit';
+  options: PrintOptions;
+  payload?: PrintSubmitPayload;
+  idempotencyKey?: string;
+}
+
 export const useAppStore = defineStore('app', {
   state: () => ({
     files: [] as FileItem[],
@@ -35,8 +47,12 @@ export const useAppStore = defineStore('app', {
     messages: [] as ChatMessage[],
     jobs: [] as PrintJob[],
     lastReply: null as AgentReply | null,
-    wechatSessions: null as WechatSessions | null,
+    hiddenImageCount: 0,
     showAllImages: false,
+    // 打印时还有图片在 AI 整理：弹窗让用户选“等待/直接打印”。
+    pendingPrint: null as PendingPrintState | null,
+    pendingPrintWaiting: false,
+    pendingPrintProgress: '',
     loading: false,
     filesLoading: false,
     jobsLoading: false,
@@ -57,14 +73,8 @@ export const useAppStore = defineStore('app', {
     lastAssistantMessage(state): ChatMessage | undefined {
       return [...state.messages].reverse().find((message) => message.role === 'assistant');
     },
-    acceptedSessions(state): string[] {
-      return state.wechatSessions?.accepted ?? [];
-    },
-    hiddenImageCount(state): number {
-      if (!(state.wechatSessions?.accepted.length) || state.showAllImages) {
-        return 0;
-      }
-      return state.wechatSessions?.hidden_count ?? 0;
+    hiddenImages(state): number {
+      return state.showAllImages ? 0 : state.hiddenImageCount;
     },
   },
 
@@ -76,7 +86,6 @@ export const useAppStore = defineStore('app', {
       this.initialized = true;
       await Promise.allSettled([
         this.loadFiles(),
-        this.loadWechatSessions(),
         this.refreshStatus(),
         this.loadHistory(),
       ]);
@@ -86,29 +95,17 @@ export const useAppStore = defineStore('app', {
     async loadFiles(): Promise<void> {
       this.filesLoading = true;
       try {
-        const files = await api.listFiles(50, this.showAllImages);
-        this.files = files;
-        if (!this.selectedId || !files.some((file) => file.id === this.selectedId)) {
-          this.selectedId = files[0]?.id ?? '';
+        const data = await api.listFiles(50, this.showAllImages);
+        this.files = data.files;
+        this.hiddenImageCount = data.hidden_image_count;
+        if (!this.selectedId || !data.files.some((file) => file.id === this.selectedId)) {
+          this.selectedId = data.files[0]?.id ?? '';
         }
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
       } finally {
         this.filesLoading = false;
       }
-    },
-
-    async loadWechatSessions(): Promise<void> {
-      try {
-        this.wechatSessions = await api.wechatSessions();
-      } catch (error) {
-        this.error = error instanceof Error ? error.message : String(error);
-      }
-    },
-
-    async setAcceptedSessions(keys: string[]): Promise<void> {
-      this.wechatSessions = await api.setAcceptedSessions(keys);
-      await this.loadFiles();
     },
 
     async setShowAllImages(value: boolean): Promise<void> {
@@ -208,22 +205,24 @@ export const useAppStore = defineStore('app', {
       await this.submitReply(reply);
     },
 
-    async submitReply(reply: AgentReply): Promise<void> {
+    async submitReply(reply: AgentReply, allowPending = false): Promise<void> {
       const token = reply.confirmation_token;
       const options = reply.options;
       if (!token || !options) {
         return;
       }
+      const payload: PrintSubmitPayload = {
+        session_id: this.sessionId,
+        file_ids: reply.file_ids,
+        options,
+        confirmation_token: token,
+        idempotency_key: token,
+        allow_pending: allowPending,
+      };
       this.loading = true;
       this.error = '';
       try {
-        const job = await api.submitPrint({
-          session_id: this.sessionId,
-          file_ids: reply.file_ids,
-          options,
-          confirmation_token: token,
-          idempotency_key: token,
-        });
+        const job = await api.submitPrint(payload);
         const content = printResultText(job);
         if (content) {
           this.error = content;
@@ -235,8 +234,20 @@ export const useAppStore = defineStore('app', {
           });
         }
         this.lastReply = null;
+        this.pendingPrint = null;
         await Promise.allSettled([this.loadFiles(), this.refreshStatus(), this.loadJobs()]);
       } catch (error) {
+        const pending = error instanceof ApiError ? error.pendingReview() : null;
+        if (pending) {
+          this.pendingPrint = {
+            ...pending,
+            kind: 'submit',
+            options,
+            payload,
+          };
+          this.error = pending.message;
+          return;
+        }
         const text = error instanceof Error ? error.message : String(error);
         this.error = text;
         this.messages.push({
@@ -253,6 +264,7 @@ export const useAppStore = defineStore('app', {
     async printFiles(
       fileIds: string[],
       options: PrintOptions,
+      allowPending = false,
     ): Promise<string | null> {
       const ids = fileIds.filter(Boolean);
       if (!ids.length) {
@@ -261,13 +273,14 @@ export const useAppStore = defineStore('app', {
       }
       this.loading = true;
       this.error = '';
+      const key = `direct-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       try {
-        const key = `direct-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const job = await api.printDirect(ids, options, key);
+        const job = await api.printDirect(ids, options, key, allowPending);
         const content = printResultText(job);
         if (content) {
           this.error = content;
         }
+        this.pendingPrint = null;
         await Promise.allSettled([
           this.loadFiles(),
           this.refreshStatus(),
@@ -275,11 +288,129 @@ export const useAppStore = defineStore('app', {
         ]);
         return content || null;
       } catch (error) {
+        const pending = error instanceof ApiError ? error.pendingReview() : null;
+        if (pending) {
+          this.pendingPrint = {
+            ...pending,
+            kind: 'direct',
+            options,
+            idempotencyKey: key,
+          };
+          this.error = pending.message;
+          return pending.message;
+        }
         this.error = error instanceof Error ? error.message : String(error);
         return this.error;
       } finally {
         this.loading = false;
       }
+    },
+
+    async retryPendingPrint(allowPending: boolean): Promise<void> {
+      const current = this.pendingPrint;
+      if (!current || this.pendingPrintWaiting || this.loading) {
+        return;
+      }
+      this.error = '';
+      this.loading = true;
+      try {
+        if (current.kind === 'direct') {
+          const job = await api.printDirect(
+            current.file_ids,
+            current.options,
+            current.idempotencyKey,
+            allowPending,
+          );
+          const content = printResultText(job);
+          if (content) {
+            this.error = content;
+          }
+        } else if (current.payload) {
+          const job = await api.submitPrint({
+            ...current.payload,
+            allow_pending: allowPending,
+          });
+          const content = printResultText(job);
+          if (content) {
+            this.error = content;
+          }
+        }
+        this.pendingPrint = null;
+        this.lastReply = null;
+        await Promise.allSettled([this.loadFiles(), this.refreshStatus(), this.loadJobs()]);
+      } catch (error) {
+        const pending = error instanceof ApiError ? error.pendingReview() : null;
+        if (pending) {
+          this.pendingPrint = { ...current, ...pending };
+          this.error = pending.message;
+          return;
+        }
+        this.error = error instanceof Error ? error.message : String(error);
+        this.pendingPrint = null;
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    async waitPendingPrint(): Promise<void> {
+      const current = this.pendingPrint;
+      if (!current || this.pendingPrintWaiting || this.loading) {
+        return;
+      }
+      this.pendingPrintWaiting = true;
+      this.error = '';
+      this.pendingPrintProgress = '正在等 AI 整理图片…';
+      try {
+        const deadline = Date.now() + 180_000;
+        while (Date.now() < deadline) {
+          const data = await api.listFiles(200, true);
+          const byId = new Map(data.files.map((file) => [file.id, file]));
+          const stillPending = current.file_ids.filter((id) =>
+            isPendingStatus(byId.get(id)?.image?.ai_status),
+          );
+          this.pendingPrintProgress = stillPending.length
+            ? `还有 ${stillPending.length} 张在整理…`
+            : '整理完成，正在提交打印…';
+          if (!stillPending.length) {
+            const printable = current.file_ids.filter((id) => {
+              const file = byId.get(id);
+              if (!file) {
+                return false;
+              }
+              return (
+                file.image?.verdict !== 'other' &&
+                file.status !== 'deleted' &&
+                file.status !== 'failed'
+              );
+            });
+            if (!printable.length) {
+              this.error = '这些图片不是学习内容，已取消打印。';
+              this.pendingPrint = null;
+              return;
+            }
+            if (printable.length !== current.file_ids.length) {
+              this.error = '有图片不是学习内容，已自动跳过。';
+            }
+            this.pendingPrint = { ...current, file_ids: printable };
+            this.pendingPrintWaiting = false;
+            await this.retryPendingPrint(false);
+            return;
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        }
+        this.error = 'AI 整理还没完成；可以先按当前效果打印。';
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : String(error);
+      } finally {
+        this.pendingPrintWaiting = false;
+        this.pendingPrintProgress = '';
+      }
+    },
+
+    cancelPendingPrint(): void {
+      this.pendingPrint = null;
+      this.pendingPrintWaiting = false;
+      this.pendingPrintProgress = '';
     },
 
     async cancelPrint(): Promise<void> {
@@ -336,10 +467,9 @@ export const useAppStore = defineStore('app', {
             fileRefreshTimer = window.setTimeout(() => {
               fileRefreshTimer = null;
               void this.loadFiles();
-              void this.loadWechatSessions();
             }, 250);
           } else if (payload.type === 'file.updated') {
-            // 图片分析完成/调整变化：只刷新文件列表，让缩略图和状态点更新。
+            // AI 识别/整理状态变化：刷新文件列表和预览。
             if (fileRefreshTimer !== null) {
               window.clearTimeout(fileRefreshTimer);
             }

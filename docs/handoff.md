@@ -134,15 +134,15 @@ Remove-Item -Recurse -Force backend\data
 | SQLite schema、文件/打印任务/消息仓储 | 可用 | `backend/app/storage/` |
 | FastAPI 应用、`/healthz`、`/docs`、SPA 静态托管 | 可用 | `backend/app/web/app.py` |
 | 文件列表、缩略图（PDF/图片） | 可用 | `backend/app/web/routes/files.py` |
-| 微信图片接收名单（按会话过滤） | 可用；首页/设置页/Agent 视图一致 | `web/routes/wechat.py`、`storage/repository.py`、`SettingsView.vue` |
+| 图片 AI 判断与非学习内容过滤 | 可用；所有图片先 classify；`other` 默认收起，「查看全部图片」可见；不再手动设置接收群/会话 | `imagepipe/editor_agent.py`、`imagepipe/review_service.py`、`storage/repository.py`、`web/routes/files.py` |
 | 首页选择本机文件 + 专用打印弹窗 | 可用；系统对话框上传、预览、份数/方向/页码后直接打印 | `web/routes/files.py` 的 `/upload`、`LocalFilePrintModal.vue` |
 | 聊天 API + 历史 + WebSocket `/ws/events` | 可用 | `web/routes/chat.py`、`web/ws.py` |
 | PydanticAI Agent（DeepSeek `deepseek-flash`）与 7 个工具 | 可构造；未做真实模型调用 | `backend/app/agent/` |
 | 规则兜底 + 确认令牌状态机 | 可用，23 个测试覆盖 | `agent/rules.py`、`agent/state.py`、`agent/service.py` |
 | 文件类型白名单、SHA-256 去重、工作区入库 | 可用 | `backend/app/ingest/` |
 | 微信目录探测/稳定检测/收件箱监听 | 服务已实现，默认不启动 | `backend/app/watcher/` |
-| 图片智能检测与调整 | 可用；纸张边界/倾斜/双页/阴影 → 自动摆正/裁边/白底黑字/拆页；横拍单页可选 DeepSeek 视觉辅助判断方向和裁边（`image.vision_assist`）；预览即最终 A4 页面；逐张可改 | `imagepipe/analysis.py`、`adjust.py`、`analysis_service.py`、`vision.py` |
-| 图片检查单与打印确认 | 可用；用原图/转一下/拆分/不裁边；模糊/过暗图片打印前确认一次；批量操作 | `ImageReviewModal.vue`、`FilePreview.vue`、`HomeView.vue` |
+| 图片 AI 判断与整理 | 可用；Agent 看原图后分类 clean/printable/other/unreadable/uncertain；printable 调工具旋转/裁剪（原图四角验收）/拆 1~4 页/调对比度锐度/白底去阴影；最终计划落库；失败回退原图 | `imagepipe/editor_agent.py`、`imagepipe/edit_plan.py`、`imagepipe/edit.py`、`imagepipe/review_service.py` |
+| 图片检查单与打印确认 | 可用；AI 结果/用原图/重新优化/手动旋转/拆分/四角；模糊/过暗打印前确认；打印时 AI 未完成弹窗选择等待/直接打印 | `ImageReviewModal.vue`、`FilePreview.vue`、`PrintPendingModal.vue`、`HomeView.vue` |
 | 古诗拼音校正、注音 HTML、Edge → PDF | 已实测渲染成功 | `backend/app/content/`、`renderer/` |
 | Mock 打印后端、任务落库、取消 | 可用（通过脚本验证） | `backend/app/printing/` |
 | **打印主链路**：多文件 → 单一 PDF → Mock 提交 | 可用；PDF 合并/图片合成/Word 转换/页码/横竖向 | `printing/prepare.py`、`web/routes/print_jobs.py` |
@@ -166,7 +166,7 @@ Remove-Item -Recurse -Force backend\data
 5. **PIN 配对未接入路由**：`web/auth.py` 只是服务骨架；当前仅靠 `lan_only` 限制访问。
 6. **Electron 安装包已构建**：2026-11-25 实测 `npm run dist` 与免安装版启动；仍缺代码签名。
 7. **Word → PDF 未系统对比**：Word COM/LibreOffice 代码存在，但没有真实作业样张和版式对比。
-8. **图片检测阈值需真机校准**：透视/裁边/双页/模糊目前用合成样本验证；真实手机照片的误裁率、双页误判、低配耗时还需用作业样张回归。扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
+8. **图片 Agent 需真机样张回归**：当前提示词/工具循环已用合成图片 + 真实 DeepSeek 调用跑通（clean/printable 分类、裁剪四角验收、增强）；真实作业照片的裁剪误判、拆页、非学习内容误判、低配耗时仍需回归。原图会发给 DeepSeek（`image.ai_review=false` 可关闭）；扫描型 PDF 页级优化、Word/PDF 内嵌图片不修改。
 9. **清理任务未调度**：`ops/cleanup.py` 可用但没有定时器。
 10. **文件传输助手纯文本：内置 skill 已接入，完整复制待真机回归**。桌面动作由随安装包内置的 `computer-use-mcp` skill 完成；微信 4.x 自绘 UI 的 UIA 树为空，因此按窗口坐标右键 + 截图，Windows OCR 只校验菜单文字（依赖系统中文 OCR 语言包）。图片/文件/语音/聊天记录作为最后一条、125%/150% 缩放、多显示器、深色模式、微信 3.x 尚未逐项回归；窗口最小化/未启动会自动恢复或启动，登录页需要家人扫码。
 
@@ -212,7 +212,7 @@ Invoke-RestMethod http://127.0.0.1:8080/api/printers
 - [ ] Hero：问候语、三步卡片、打印机插画、背景渐变比例
 - [ ] 文件区：最近/文档/图片/其他 tab、搜索框、卡片缩略图、选中蓝框+勾、文件名省略号
 - [ ] PDF/图片缩略图可见；Word 卡片显示“W”占位；缩略图延迟加载是否可接受
-- [ ] 图片预览默认显示最终 A4 页面；右上角“优化后/原图”可切换；下方显示“已摆正 · 裁到纸边”等动作和“调整 ›”
+- [ ] 图片预览默认显示最终 A4 页面；右上角“AI 整理后/原图”可切换；下方显示 Agent 的整理摘要和“调整 ›”
 - [ ] 图片集卡片有琥珀色“!”表示有建议看看的图片；图片检查单可逐张用原图/转一下/拆分/不裁边
 - [ ] 低质量图片点“开始打印”弹一次“打印前看一眼”，可“先看看”或“仍然打印”
 - [ ] 预览区：选中 PDF/图片后显示；Word 显示“转换后可见”；空状态文案
@@ -282,12 +282,14 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 文件/设置改变后旧确认令牌失效，再“确认”应提示过期
 - [ ] 对话历史在 `/api/chat/history` 和页面刷新后仍存在
 - [ ] `/api/files/{id}/thumbnail`：PDF/图片 200；Word 409 且提示转换后可见
-- [ ] `GET /api/files/{id}/image-report` 返回分析结果、actions、page_count、revision
+- [ ] `GET /api/files/{id}/image-report` 返回 AI 状态/verdict/summary/actions/page_count/revision
 - [ ] `PATCH /api/files/{id}/image-adjustment` 改 mode/rotation/crop/split 后，页数和预览同步更新
-- [ ] 双页图片默认拆成两页并打印为两页；关掉拆分后打印为一页
+- [ ] `POST /api/files/{id}/image-optimize` 能重新触发 AI 判断（未启用/正在整理时返回 409）
+- [ ] AI 把多页图片拆成 2~4 页并打印为对应页数；关掉拆分后打印为一页
 - [ ] 模糊/过暗图片在打印前触发一次确认；确认后仍可打印
-- [ ] 预览“原图”与“优化后”不同；用原图后卡片摘要变“按原图打印”
-- [ ] 设置页「接收来源」勾选一个会话并保存后，`GET /api/files` 只返回该会话图片和文档；首页横幅显示折叠张数；`include_all_images=true` 恢复全部；聊天“打印最新”与页面列表一致
+- [ ] 预览“原图”与“AI 整理后”不同；用原图后卡片摘要变“按原图打印”
+- [ ] AI 判断为 `other` 的图片默认不出现在首页；点「查看全部图片」可见；聊天“打印最新”不会选中它
+- [ ] 打印时图片仍在整理：弹窗出现；等待后自动续打；直接打印按当前效果提交；两类路径都有后端 409 兜底
 - [ ] 首页“浏览更多文件…”能打开系统文件对话框；选本机 PDF/图片后弹窗预览正常并可直接打印；不支持的类型给出中文提示
 - [ ] 打印记录页能看到 `mock-print-demo.py` 生成的 submitted/failed 任务
 - [ ] `/api/printers` 的 Mock 状态随 `printer_state.json` 变化
@@ -387,7 +389,7 @@ cd backend
 - `backend/app/storage/`：SQLite schema、文件/任务/消息仓储。
 - `backend/app/ingest/`：白名单/魔数校验、SHA-256 去重、工作区复制。
 - `backend/app/watcher/`：微信目录探测、稳定检测、收件箱、事件 → 入库；`.dat` 明确拒绝。
-- `backend/app/imagepipe/`：`analysis.py` 纸张边界/倾斜/双页/光照分析；`adjust.py` 调整计划、透视裁纸、双页拆分、白底黑字（背景估计 + 软阈值，去灰底/阴影/浅色横线）、A4 排版；`analysis_service.py` 后台分析、报告落库与 `file.updated` 事件；`pipeline.py` 打印合成。
+- `backend/app/imagepipe/`：`editor_agent.py` 视觉 Agent（分类/旋转/裁剪/拆页/增强/裁剪四角验收）；`edit_plan.py` 可复现编辑计划与状态；`edit.py` 确定性渲染、局部图、指标；`review_service.py` 入库即队列、草稿落库与 `file.updated` 事件；`analysis.py`/`adjust.py` 保留为本地检测工具与旧渲染/A4 排版；`pipeline.py` 按 Agent 计划打印合成。
 - `backend/app/docpipe/`：Word COM / LibreOffice / Remote / Mock 转换，PDF 分析。
 - `backend/app/content/`：古诗搜索（PydanticAI WebSearch）、拼音校正、注音模板、缓存。
 - `backend/app/renderer/`：Jinja2 模板、Edge `--print-to-pdf`、PyMuPDF 缩略图。
@@ -407,10 +409,11 @@ cd backend
 - `frontend/src/views/ContentView.vue`：定制打印第二页（Agent 对话、文档预览、打印参数）。
 - `frontend/src/stores/app.ts`：文件、状态、消息、任务、WebSocket、打印确认动作。
 - `frontend/src/api/client.ts`：REST 客户端与错误中文转换。
-- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、StatusBar（CommandBar 已不在首页使用）、`ImageReviewModal`（图片检查单：用原图/转一下/拆分/不裁边）。
-- `frontend/src/components/FilePreview.vue`：图片“优化后/原图”切换、调整动作摘要、质量提示与调整入口。
+- `frontend/src/components/`：Sidebar、FileCard、FilePreview、PrintOptionsPanel、`ImageReviewModal`（图片检查单：AI 结果/用原图/重新优化/手动旋转/拆分/四角）、`PrintPendingModal`（打印时 AI 未完成：等待/直接打印）。
+- `frontend/src/components/FilePreview.vue`：图片“AI 整理后/原图”切换、AI 状态摘要、质量提示与调整入口。
 - `frontend/src/components/ImageCollectionModal.vue`：图片集摘要、检查图片入口、逐张“建议看看”标记。
 - `frontend/src/views/HomeView.vue`：图片打印前确认门（“打印前看一眼”）与图片检查单编排。
+- `frontend/src/stores/app.ts`：图片状态、隐藏非学习内容、打印等待/直接打印流程。
 - `frontend/src/assets/proto/`：从 `docs/原型图-v1.png` 切出的品牌、吉祥物、底部插画与文件图标。
 - `frontend/vite.config.ts`：构建输出到 `backend/app/web/static`；开发代理 `/api`、`/ws`。
 - `electron/main.ts`：单实例、启动/守护 Python 后端、准备健康检查、加载 Vite/生产页面、退出时结束后端。

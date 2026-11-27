@@ -1,0 +1,312 @@
+"""图片 Agent 后台队列：入库即判断，整理结果落库并通知前端。
+
+所有图片的处理入口。模型不可用/超时/出错时只标记失败，预览和打印回退到
+原图；不会用本地规则自动裁剪或增强。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from openai import AsyncOpenAI
+
+from app.config import Settings
+from app.imagepipe.edit_plan import ImageAIResult
+from app.imagepipe.editor_agent import ImageEditAgent, ImageEditAgentError
+from app.storage.models import FileKind, FileRecord, FileStatus
+from app.storage.repository import FileRepository
+
+logger = logging.getLogger(__name__)
+
+_SKIPPED_FILE_STATUSES = {FileStatus.FAILED, FileStatus.IGNORED, FileStatus.DELETED}
+_TERMINAL_AI_STATUSES = {"ready", "rejected", "skipped"}
+
+
+class ImageReviewService:
+    """单并发后台队列；所有图片先由 Agent 判断。"""
+
+    def __init__(
+        self,
+        settings: Settings,
+        files: FileRepository,
+        *,
+        on_updated: Callable[[str], None] | None = None,
+        agent_factory: Callable[[], ImageEditAgent] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.files = files
+        self.on_updated = on_updated
+        self._agent_factory = agent_factory
+        self._queue: asyncio.Queue[str] | None = None
+        self._workers: list[asyncio.Task[None]] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._pending: set[str] = set()
+        self._lock = threading.Lock()
+        self._started = False
+        self._closed = False
+        self._client: AsyncOpenAI | None = None
+
+    # ------------------------------------------------------------ 生命周期
+
+    @property
+    def enabled(self) -> bool:
+        # 图片 AI 只受 image.ai_review 与密钥控制；不依赖聊天 Agent 的 enabled。
+        return bool(
+            self.settings.image.ai_review
+            and os.getenv(self.settings.agent.api_key_env, "").strip()
+        )
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if not self.enabled:
+            logger.info("图片 AI 识别未启用，图片将按原图处理")
+            return
+        try:
+            self._client = AsyncOpenAI(
+                api_key=os.getenv(self.settings.agent.api_key_env, "").strip(),
+                base_url=self.settings.agent.base_url or None,
+                timeout=60,
+            )
+        except Exception:
+            logger.warning("图片 Agent 客户端初始化失败，将在每次任务中重试", exc_info=True)
+        self._loop = asyncio.get_running_loop()
+        self._queue = asyncio.Queue()
+        concurrency = max(1, min(2, self.settings.image.max_parallel))
+        for index in range(concurrency):
+            self._workers.append(
+                asyncio.create_task(
+                    self._worker(index), name=f"didi-image-review-{index}"
+                )
+            )
+        ids = await asyncio.to_thread(self._scan_unfinished)
+        for file_id in ids:
+            self._enqueue(file_id, force=False, mark=False)
+        logger.info("图片 AI 识别队列已启动，待处理 %d 张", len(ids))
+
+    async def stop(self) -> None:
+        self._closed = True
+        for task in self._workers:
+            task.cancel()
+        for task in self._workers:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._workers.clear()
+        if self._client is not None:
+            with contextlib.suppress(Exception):
+                await self._client.close()
+            self._client = None
+        self._started = False
+
+    def schedule(self, file_id: str, *, force: bool = False) -> None:
+        """入库/列表刷新时调用；线程安全。"""
+        if not self.enabled or self._closed:
+            return
+        self._enqueue(file_id, force=force, mark=True)
+
+    async def rerun(self, file_id: str) -> bool:
+        """用户点“AI 重新优化”：清掉旧计划并重新入队。"""
+        if not self.enabled or self._loop is None or self._queue is None:
+            return False
+        record = self.files.get(file_id)
+        if record is None or record.kind is not FileKind.IMAGE:
+            return False
+        with self._lock:
+            if file_id in self._pending:
+                return False
+        self.files.patch_meta(file_id, image_ai=ImageAIResult.new("queued").to_dict())
+        self._notify(file_id)
+        self._enqueue(file_id, force=True, mark=False)
+        return True
+
+    # ------------------------------------------------------------ 查询
+
+    def result_for(self, record: FileRecord) -> ImageAIResult | None:
+        return ImageAIResult.from_meta(record.meta)
+
+    def is_pending(self, record: FileRecord) -> bool:
+        if not self.enabled or record.kind is not FileKind.IMAGE:
+            return False
+        result = self.result_for(record)
+        if result is None:
+            return True
+        return result.pending
+
+    def pending_ids(self, records: list[FileRecord]) -> list[str]:
+        return [record.id for record in records if self.is_pending(record)]
+
+    # ------------------------------------------------------------ 队列
+
+    def _enqueue(self, file_id: str, *, force: bool, mark: bool) -> None:
+        if not self.enabled or self._closed:
+            return
+        record = self.files.get(file_id)
+        if record is None or record.kind is not FileKind.IMAGE:
+            return
+        if record.status in _SKIPPED_FILE_STATUSES:
+            return
+        result = self.result_for(record)
+        if result is not None and not force:
+            if result.status in _TERMINAL_AI_STATUSES:
+                return
+            if result.status == "failed":
+                # 失败不自动重试，避免反复消耗额度；用户可手动重新优化。
+                return
+        loop = self._loop
+        queue = self._queue
+        if loop is None or queue is None:
+            # 服务尚未启动：不要写入 queued 标记，避免永远停在排队中。
+            return
+        with self._lock:
+            if file_id in self._pending:
+                return
+            self._pending.add(file_id)
+        if mark and (result is None or result.status != "queued"):
+            self.files.patch_meta(
+                file_id, image_ai=ImageAIResult.new("queued").to_dict()
+            )
+            self._notify(file_id)
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            queue.put_nowait(file_id)
+        else:
+            loop.call_soon_threadsafe(queue.put_nowait, file_id)
+
+    async def _worker(self, index: int) -> None:
+        assert self._queue is not None
+        while True:
+            file_id = await self._queue.get()
+            try:
+                await self._run(file_id)
+            except asyncio.CancelledError:
+                with self._lock:
+                    self._pending.discard(file_id)
+                raise
+            except Exception:
+                logger.exception("图片 AI 队列任务异常: %s", file_id)
+            finally:
+                with self._lock:
+                    self._pending.discard(file_id)
+                self._queue.task_done()
+
+    async def _run(self, file_id: str) -> None:
+        record = self.files.get(file_id)
+        if record is None or record.kind is not FileKind.IMAGE:
+            return
+        if record.status in _SKIPPED_FILE_STATUSES:
+            return
+        if not record.workspace_path:
+            self._save_failed(file_id, "图片文件还没有准备好")
+            return
+        path = Path(record.workspace_path)
+        if not path.is_file():
+            self._save_failed(file_id, "图片文件已经不在工作区")
+            return
+
+        self._save_result(file_id, ImageAIResult.new("reviewing"), notify=True)
+        agent = (
+            self._agent_factory()
+            if self._agent_factory is not None
+            else ImageEditAgent(self.settings, client=self._client)
+        )
+        try:
+            result = await agent.review(
+                path,
+                record.display_name,
+                on_draft=lambda draft: self._save_result(
+                    file_id, draft, notify=True
+                ),
+            )
+            self._save_result(file_id, result, notify=True)
+            logger.info(
+                "图片 AI 完成 %s: %s / %s / %d 步",
+                record.display_name,
+                result.verdict,
+                result.summary,
+                result.steps,
+            )
+        except ImageEditAgentError as exc:
+            logger.warning("图片 AI 失败 %s: %s", record.display_name, exc)
+            previous = self.result_for(self.files.get(file_id) or record)
+            result = previous or ImageAIResult.new("failed")
+            result.status = "failed"
+            result.error = str(exc)[:300]
+            if not result.summary:
+                result.summary = "AI 整理失败，按原图打印"
+            self._save_result(file_id, result, notify=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("图片 AI 异常 %s", record.display_name)
+            previous = self.result_for(self.files.get(file_id) or record)
+            result = previous or ImageAIResult.new("failed")
+            result.status = "failed"
+            result.error = str(exc)[:300]
+            result.summary = "AI 整理失败，按原图打印"
+            self._save_result(file_id, result, notify=True)
+
+    # ------------------------------------------------------------ 落库
+
+    def _save_failed(self, file_id: str, message: str) -> None:
+        result = ImageAIResult.new("failed")
+        result.error = message
+        result.summary = "AI 整理失败，按原图打印"
+        result.warnings = [message]
+        self._save_result(file_id, result, notify=True)
+
+    def _save_result(
+        self, file_id: str, result: ImageAIResult, *, notify: bool = False
+    ) -> None:
+        record = self.files.get(file_id)
+        if record is None:
+            return
+        self.files.patch_meta(file_id, image_ai=result.to_dict())
+        page_count = 1
+        if result.verdict == "printable" or result.status == "optimizing" and result.plan is not None:
+            page_count = result.plan.page_count
+        if record.page_count != page_count:
+            self.files.set_status(record.id, record.status, page_count=page_count)
+        if notify:
+            self._notify(file_id)
+
+    def _notify(self, file_id: str) -> None:
+        if self.on_updated is None:
+            return
+        try:
+            self.on_updated(file_id)
+        except Exception:
+            logger.exception("图片 AI 状态通知失败: %s", file_id)
+
+    # ------------------------------------------------------------ 启动扫描
+
+    def _scan_unfinished(self) -> list[str]:
+        # 只回填最近 50 张，避免升级后一次性把旧图片全部重跑、堵住新作业。
+        # 包含 hidden 记录：如果上次在 optimizing 时退出，要能恢复，否则会一直
+        # 被打印前的 pending 检查挡住。
+        records = self.files.list_recent(
+            limit=50,
+            statuses=[FileStatus.DISCOVERED, FileStatus.PROCESSING, FileStatus.READY],
+            include_hidden_images=True,
+        )
+        found: list[str] = []
+        for record in records:
+            if record.kind is not FileKind.IMAGE:
+                continue
+            result = self.result_for(record)
+            if result is None or result.status in {
+                "queued",
+                "reviewing",
+                "optimizing",
+            }:
+                found.append(record.id)
+        return found

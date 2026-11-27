@@ -1,10 +1,8 @@
-"""本地图片分析：纸张边界、倾斜、双页、光照与清晰度。
+"""本地图片检测工具：纸张边界、倾斜、双页、光照与清晰度。
 
-原则：
-- 默认全部在本机计算；只有开启 ``image.vision_assist`` 时，才会把
-  “横拍单页文档”这类本机难判的图片降采样后发给 DeepSeek 视觉辅助；
-- 只给出“建议”，真正的裁切安全判断和渲染在 :mod:`app.imagepipe.adjust`；
-- 分析失败时返回 ``None``，调用方按原图处理，不能阻塞打印。
+v0.7 起生产图片判断由 :mod:`app.imagepipe.editor_agent` 的视觉 Agent 完成；
+这里的分析**不参与生产决策**，只作为 Agent 的 ``detect_page`` 候选提示、
+旧渲染测试和本机诊断。Agent 必须自己看图确认，不能直接采纳本机结果。
 """
 
 from __future__ import annotations
@@ -16,6 +14,8 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+
+from PIL import Image
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -671,11 +671,48 @@ def _document_type(
     return "photo"
 
 
-def analyze_image(path: Path, settings: "Settings | None" = None) -> ImageReport:
-    """分析一张图片；失败时抛异常，由调用方决定降级。
+def detect_page_hint(path: Path, rotation: int = 0) -> dict[str, Any] | None:
+    """给 Agent 的纸张四角候选（只作提示，不自动应用）。
 
-    ``settings`` 为空时只做本机分析（测试和纯本机调用）；生产调用会传入配置，
-    以便在“横拍单页文档”这种本机难判的场景启用可选的视觉辅助。
+    坐标相对“已按 ``rotation`` 旋转后的当前画面”，归一化 0~1。
+    Agent 必须自己看图确认，必要时用 ``verify_crop`` 检查原图角部。
+    """
+    if cv2 is None or np is None:  # pragma: no cover
+        return None
+    image = open_image(path)
+    try:
+        if rotation % 360:
+            image = image.rotate(
+                -(rotation % 360),
+                expand=True,
+                resample=Image.Resampling.BICUBIC,
+            )
+        width, height = image.size
+        scale = min(1.0, ANALYSIS_MAX_EDGE / max(width, height))
+        work = image.convert("RGB")
+        if scale < 1.0:
+            work = work.resize(
+                (max(1, int(width * scale)), max(1, int(height * scale))),
+                resample=Image.Resampling.BICUBIC,
+            )
+        array = np.asarray(work)
+        gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
+        quad = _detect_page_quad(gray)
+        two_page = _detect_two_page(gray, quad)
+        return {
+            "width": width,
+            "height": height,
+            "page_quad": quad.to_dict() if quad is not None else None,
+            "two_page": two_page.to_dict() if two_page is not None else None,
+        }
+    finally:
+        image.close()
+
+
+def analyze_image(path: Path, settings: Settings | None = None) -> ImageReport:
+    """旧版本机分析；v0.7 生产路径不再调用，仅保留给诊断/旧测试。
+
+    失败时抛异常，由调用方决定降级。
     """
     if cv2 is None or np is None:  # pragma: no cover
         raise RuntimeError("本机缺少 OpenCV，无法分析图片")

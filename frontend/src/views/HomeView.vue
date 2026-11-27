@@ -17,14 +17,14 @@ import mascotArt from '../assets/proto/mascot.png';
 const store = useAppStore();
 const tab = ref<'recent' | 'doc' | 'image'>('recent');
 const search = ref('');
-// 「查看全部会话图片」的悬停说明：只显示接收名单内的图片，其余会话数量仅在浮层里提示。
+// 「查看全部图片」的悬停说明：默认只显示 AI 判断为需要打印的图片。
 const sourceHint = computed(() => {
   if (store.showAllImages) {
-    return '正在显示全部图片，包含未接收的群/人。';
+    return '正在显示全部图片，包含 AI 判断为非学习内容的其他图片。';
   }
   return store.hiddenImageCount
-    ? `只显示接收名单里的图片，其他会话还有 ${store.hiddenImageCount} 张。`
-    : '只显示接收名单里的图片。';
+    ? `默认只显示需要打印的图片，另有 ${store.hiddenImageCount} 张其他图片。`
+    : '默认只显示需要打印的图片。';
 });
 
 // 悬停提示挂到 body 上，避免被文件卡片里的 transform/z-index 元素遮挡。
@@ -334,42 +334,12 @@ function reviewCollection(): void {
   // 保留图片集窗口：图片检查单盖在它上面，点“完成”后回到图片集。
   openReview([...collectionImages.value]);
 }
-const collectionAccepted = computed(() => {
-  const key = collectionImages.value[0]?.group_key;
-  return Boolean(key && store.acceptedSessions.includes(key));
-});
-
 function openCollection(images: FileItem[]): void {
   collectionImages.value = [...images];
 }
 
 function closeCollection(): void {
   collectionImages.value = [];
-}
-
-async function toggleCollectionAccept(accepted: boolean): Promise<void> {
-  const key = collectionImages.value[0]?.group_key;
-  if (!key) {
-    return;
-  }
-  const keys = new Set(store.acceptedSessions);
-  if (accepted) {
-    keys.add(key);
-  } else {
-    keys.delete(key);
-  }
-  try {
-    await store.setAcceptedSessions([...keys]);
-    showToast(
-      accepted ? '已把这个群/人加入接收名单' : '已取消接收这个群/人',
-      'success',
-    );
-  } catch (error) {
-    showToast(
-      error instanceof Error ? error.message : '保存接收名单失败，请稍后重试',
-      'error',
-    );
-  }
 }
 
 const LOCAL_FILE_ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.heic,.heif,.webp';
@@ -493,12 +463,12 @@ async function printCollection(ids: string[]): Promise<void> {
             </button>
           </div>
 
-          <button v-if="store.acceptedSessions.length" type="button" class="source-link"
-            :aria-label="store.showAllImages ? '点击只看接收的群/人' : '点击查看全部会话图片'"
+          <button v-if="store.hiddenImageCount || store.showAllImages" type="button" class="source-link"
+            :aria-label="store.showAllImages ? '点击只看需要打印的图片' : '点击查看全部图片'"
             :aria-describedby="sourceTip ? 'source-hint' : undefined" @mouseenter="showSourceTip"
             @mouseleave="hideSourceTip" @focus="showSourceTip" @blur="hideSourceTip"
             @click="store.setShowAllImages(!store.showAllImages)">
-            {{ store.showAllImages ? '只看接收的群/人' : '查看全部会话图片' }}
+            {{ store.showAllImages ? '只看需要打印的' : '查看全部图片' }}
           </button>
         </div>
 
@@ -557,9 +527,8 @@ async function printCollection(ids: string[]): Promise<void> {
       </aside>
     </section>
 
-    <ImageCollectionModal :open="collectionOpen" :images="collectionImages" :busy="busy" :accepted="collectionAccepted"
-      @close="closeCollection" @print="printCollection" @review="reviewCollection"
-      @toggle-accept="toggleCollectionAccept" />
+    <ImageCollectionModal :open="collectionOpen" :images="collectionImages" :busy="busy"
+      @close="closeCollection" @print="printCollection" @review="reviewCollection" />
 
     <LocalFilePrintModal :open="localOpen" :file="localFile" :busy="busy" @close="closeLocalFile"
       @print="printLocalFile" />

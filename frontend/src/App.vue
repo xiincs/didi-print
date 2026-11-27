@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted } from 'vue';
 import { RouterView } from 'vue-router';
 import AppSidebar from './components/AppSidebar.vue';
+import PrintPendingModal from './components/PrintPendingModal.vue';
 import { useAppStore } from './stores/app';
 
 const store = useAppStore();
@@ -31,5 +32,6 @@ onBeforeUnmount(() => {
         <RouterView />
       </main>
     </div>
+    <PrintPendingModal />
   </div>
 </template>

@@ -57,12 +57,14 @@ class AgentService:
         files: FileCatalog | None = None,
         printer: PrinterGateway | None = None,
         content: ContentGateway | None = None,
+        image_review: object | None = None,
     ) -> None:
         self.settings = settings
         self.agent_settings = settings.agent
         self.files = files
         self.printer = printer
         self.content = content
+        self.image_review = image_review
         self.rules = RuleEngine()
         self.sessions = SessionStore()
         self._agent = None
@@ -472,6 +474,7 @@ class AgentService:
                 printer=self.printer,
                 state=state,
                 content=self.content,
+                image_review=self.image_review,
             )
             history = self._history.get(state.session_id) or None
             result = await asyncio.wait_for(
