@@ -35,13 +35,15 @@ wechat:
     - "*.db-shm"
     - "*.ini"
     - "*.log"
-  # 定制打印页「获取文件传输助手内容」：用户主动触发一次只读复制
-  # （激活微信 → 右键最后一条 → 复制 → 读剪贴板）；不读数据库、不发消息。
+  # 定制打印页「获取文件传输助手内容」：用户主动触发一次只读复制。
+  # 桌面动作由随安装包内置的 computer-use-mcp skill 完成（MCP 工具），
+  # 不读数据库、不发消息、不启动第二个微信。
   desktop_read:
     enabled: true
     require_pure_text: true
     last_message_only: true
     max_text_chars: 10000      # 超过则提示分条转发，不静默截断
+    capture_timeout_seconds: 45  # 内置桌面 Agent 最长执行时间
 
 print:
   backend: mock               # mock | windows

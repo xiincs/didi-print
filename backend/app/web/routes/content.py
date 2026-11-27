@@ -94,9 +94,7 @@ async def _capture_wechat_text(
 
     async with _capture_lock:
         try:
-            text = await asyncio.to_thread(
-                runtime.wechat_text_reader.capture_last_message
-            )
+            text = await runtime.wechat_text_reader.capture_last_message()
         except WechatTextError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception:

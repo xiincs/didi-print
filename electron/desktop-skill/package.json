@@ -1,0 +1,10 @@
+{
+  "name": "didi-desktop-skill",
+  "private": true,
+  "type": "module",
+  "description": "内置 desktop automation skill（computer-use-mcp），随安装包分发",
+  "dependencies": {
+    "@zavora-ai/computer-use-mcp": "7.8.0",
+    "@zavora-ai/computer-use-mcp-win32-x64": "7.8.0"
+  }
+}

@@ -1,23 +1,57 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.content.wechat_text import WechatTextBuildError, build_wechat_text_document
 from app.desktop.wechat_text import (
     OcrLine,
+    WindowInfo,
     candidate_points,
     filter_menu_lines,
     is_input_menu,
     is_message_menu,
     looks_non_text,
+    map_ocr_point,
+    menu_region,
     normalize_label,
+    parse_cursor,
+    parse_display_size,
+    parse_windows,
     pick_copy_line,
     point_near_rect,
+    select_popup_window,
+    select_wechat_window,
 )
 
 
 def line(text: str, *, y: float = 0, x: float = 0) -> OcrLine:
     return OcrLine(text=text, x=x, y=y, width=40, height=20)
+
+
+def window(
+    window_id: int,
+    *,
+    title: str = "微信",
+    bundle: str = "Weixin.exe",
+    bounds: tuple[int, int, int, int] = (0, 0, 1000, 800),
+    focused: bool = False,
+    minimized: bool = False,
+    on_screen: bool = True,
+    kind: str = "main",
+) -> WindowInfo:
+    return WindowInfo(
+        window_id=window_id,
+        pid=10,
+        title=title,
+        bundle_id=bundle,
+        bounds=bounds,
+        focused=focused,
+        minimized=minimized,
+        on_screen=on_screen,
+        kind=kind,
+    )
 
 
 def test_build_keeps_original_paragraphs() -> None:
@@ -86,9 +120,9 @@ def test_input_menu_copy_requires_message_markers() -> None:
 
 def test_candidate_points_go_up_and_stay_inside() -> None:
     rect = (100, 200, 1100, 1000)
-    points = candidate_points(rect, scale=1.0)
+    points = candidate_points(rect)
     assert points
-    assert {x for x, _ in points} == {1100 - 38}
+    assert {x for x, _ in points} == {1100 - 80}
     ys = [y for _, y in points]
     assert ys == sorted(ys, reverse=True)
     assert all(200 < y < 1000 for y in ys)
@@ -105,8 +139,85 @@ def test_point_near_rect_rejects_stale_menu() -> None:
 
 
 def test_filter_menu_lines_drops_chat_bleed_through_shadow() -> None:
-    rect = (0, 0, 420, 800)
     chat_bleed = line("复制", x=0, y=60)  # 菜单阴影后透出的聊天文字
     menu_copy = line("复制", x=122, y=77)
-    kept = filter_menu_lines([chat_bleed, menu_copy], rect)
+    kept = filter_menu_lines([chat_bleed, menu_copy], 420, 800)
     assert kept == [menu_copy]
+
+
+def test_parse_windows_selects_weixin_main_window() -> None:
+    payload = json.dumps(
+        {
+            "windows": [
+                {
+                    "windowId": 1,
+                    "pid": 10,
+                    "title": "微信",
+                    "bundleId": "Weixin.exe",
+                    "bounds": {"x": 0, "y": 0, "width": 1000, "height": 800},
+                    "isFocused": False,
+                    "minimized": False,
+                    "isOnScreen": True,
+                    "kind": "main",
+                },
+                {
+                    "windowId": 2,
+                    "pid": 20,
+                    "title": "滴滴打印",
+                    "bundleId": "electron.exe",
+                    "bounds": {"x": 0, "y": 0, "width": 1440, "height": 900},
+                    "isFocused": True,
+                    "minimized": False,
+                    "isOnScreen": True,
+                    "kind": "main",
+                },
+            ]
+        }
+    )
+    windows = parse_windows(payload)
+    assert len(windows) == 2
+    main = select_wechat_window(windows)
+    assert main is not None
+    assert main.window_id == 1
+    assert main.area == 800_000
+
+
+def test_select_wechat_requires_visible_window() -> None:
+    hidden = window(1, on_screen=False)
+    minimized = window(2, minimized=True)
+    assert select_wechat_window([hidden, minimized]) is None
+
+
+def test_select_popup_near_click() -> None:
+    main = window(1, focused=True)
+    popup = window(
+        3,
+        title="",
+        bounds=(200, 200, 500, 700),
+        kind="other",
+    )
+    selected = select_popup_window(
+        [main, popup], main, before_ids={1}, click=(300, 300)
+    )
+    assert selected is not None
+    assert selected.window_id == 3
+    far = window(4, title="", bounds=(2000, 2000, 2200, 2400), kind="other")
+    assert select_popup_window([main, far], main, {1}, (300, 300)) is None
+
+
+def test_parse_cursor_and_display_size() -> None:
+    assert parse_cursor("(1819, 1070)") == (1819, 1070)
+    assert parse_cursor("no cursor") is None
+    assert parse_display_size('{"width": 2880, "height": 1620}') == (2880, 1620)
+    assert parse_display_size("bad") is None
+
+
+def test_menu_region_and_ocr_mapping() -> None:
+    region = menu_region((2000, 1000), (2880, 1620))
+    assert region == (1840, 200, 2620, 1500)
+    point = map_ocr_point(
+        (2206, 780, 2626, 1576),
+        (420, 796),
+        OcrLine(text="复制", x=122, y=77, width=54, height=28),
+    )
+    assert point == (2355, 871)

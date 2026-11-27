@@ -27,6 +27,8 @@ try {
         --add-data "app/web/static;app/web/static" `
         --collect-all uvicorn `
         --collect-all pydantic_ai `
+        --collect-all mcp `
+        --copy-metadata mcp `
         --copy-metadata genai-prices `
         --copy-metadata pydantic-ai-slim `
         --copy-metadata pydantic-graph `

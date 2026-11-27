@@ -126,6 +126,9 @@ function startBackend(): void {
   const backendEnv: NodeJS.ProcessEnv = {
     ...process.env,
     DIDI_PRINT_PORT: String(backendPort),
+    // 内置桌面 skill 由 Electron 自带 Node 运行，安装包不额外依赖 Node。
+    DIDI_DESKTOP_SKILL_NODE: process.execPath,
+    DIDI_DESKTOP_SKILL_ELECTRON: '1',
     ...(dataDir ? { DIDI_PRINT_DATA_DIR: dataDir } : {}),
     ...(configPath ? { DIDI_PRINT_CONFIG: configPath } : {}),
     ...(app.isPackaged ? { DIDI_PRINT_RESOURCES: process.resourcesPath } : {}),

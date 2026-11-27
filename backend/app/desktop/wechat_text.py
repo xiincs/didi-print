@@ -1,20 +1,23 @@
-"""桌面自动化：读取电脑微信“文件传输助手”的最后一条纯文本。
+"""桌面 Agent：通过内置 computer-use-mcp skill 读取微信最后一条纯文本。
 
-实现约束（对应需求 FR-1.13 / 5.1.8）：
+需求约束（FR-1.13 / 5.1.8）：
 
-- 只在用户主动点击按钮时执行一次，不持续监听、不读数据库、不注入进程；
-- 只做只读动作：激活微信 → 右键最后一条消息 → 点“复制” → 读剪贴板；
-- 微信 4.x 使用自绘 UI，UIA 树里没有消息和菜单元素，因此先用屏幕像素
-  定位聊天区，再用 Windows 自带 OCR 校验右键菜单里确实有“复制”，
-  确认后才点击；绝不盲点“打开/另存为”；
-- 从窗口底部向上逐点尝试，命中最后一条消息即停止；菜单显示“打开/
-  另存为/播放/转文字”等非文字项时立即停止，不继续向上找旧消息；
+- 只在用户点击按钮时执行一次；不持续监听、不读数据库、不注入进程；
+- 桌面动作（找窗口、截图、右键、点击、读剪贴板、恢复鼠标/前台）全部交给
+  随安装包内置的 `computer-use-mcp` skill（MCP 工具），本模块只做步骤编排；
+- 不启动新的微信实例：找不到已打开的微信窗口时提示家人手动打开；
+- 只点击右键菜单里的“复制”，菜单出现“打开/另存为/播放/转文字”等非文字项
+  时立即停止；本地 OCR 只用于校验菜单文字，不识别作业内容；
 - 复制前记录剪贴板序列号，复制后等序列号变化，只读取本次结果；
 - 结束后恢复鼠标位置和原前台窗口。
+
+注意：这个 Agent 是确定性的（不调用 LLM），因此断网、没有 DeepSeek 额度时
+按钮仍可用；这与“打印关键路径不依赖 LLM”的设计一致。
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import ctypes
@@ -23,39 +26,41 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
 
 from app.config import Settings
+from app.utils import spawn
 
 logger = logging.getLogger(__name__)
 
-if sys.platform == "win32":  # pragma: no cover - 仅 Windows 有 pywin32
-    import win32api
-    import win32clipboard
-    import win32con
-    import win32gui
-    import win32process
-    from PIL import ImageGrab
+_WECHAT_BUNDLES = ("weixin.exe", "wechat.exe")
+_COPY_LABELS = {"复制", "複製"}
+_MESSAGE_MARKERS = ("转发", "收藏", "多选", "引用", "提醒", "删除")
+_INPUT_MARKERS = ("粘贴", "全选", "剪切")
+_NON_TEXT_MARKERS = ("打开", "另存为", "保存", "播放", "转文字", "下载")
+_ACTION_TOOLS = {"click", "activate_window", "key", "mouse_move"}
+_USER_ACTIVE_RETRY_SECONDS = 4.5
+# 用户刚点完按钮，skill 的 user-active guard 默认 4 秒；先等过这个窗口。
+_USER_ACTIVE_INITIAL_WAIT = 4.2
 
 
 class WechatTextError(RuntimeError):
     """读取失败，消息可直接展示给家人。"""
 
 
-# ---------------------------------------------------------------- 纯函数部分
-
-
 @dataclass(frozen=True)
 class OcrLine:
-    """Windows OCR 识别出的一行菜单文字（坐标为菜单截图内像素）。"""
-
     text: str
     x: float
     y: float
@@ -64,25 +69,31 @@ class OcrLine:
 
 
 @dataclass(frozen=True)
-class MenuInfo:
-    hwnd: int
-    rect: tuple[int, int, int, int]
+class WindowInfo:
+    window_id: int
+    pid: int
+    title: str
+    bundle_id: str
+    bounds: tuple[int, int, int, int]
+    focused: bool
+    minimized: bool
+    on_screen: bool
+    kind: str
+
+    @property
+    def area(self) -> int:
+        left, top, right, bottom = self.bounds
+        return max(0, right - left) * max(0, bottom - top)
 
 
 @dataclass(frozen=True)
-class WechatWindow:
-    hwnd: int
-    pid: int
-    visible: bool
-    minimized: bool
-    area: int
-    title: str
+class ImageCapture:
+    path: Path
+    width: int
+    height: int
 
 
-_COPY_LABELS = {"复制", "複製"}
-_MESSAGE_MARKERS = ("转发", "收藏", "多选", "引用", "提醒", "删除")
-_INPUT_MARKERS = ("粘贴", "全选", "剪切")
-_NON_TEXT_MARKERS = ("打开", "另存为", "保存", "播放", "转文字", "下载")
+# ---------------------------------------------------------------- 纯函数部分
 
 
 def normalize_label(text: str) -> str:
@@ -95,7 +106,6 @@ def pick_copy_line(lines: Sequence[OcrLine]) -> OcrLine | None:
         label = normalize_label(line.text)
         if label in _COPY_LABELS:
             return line
-        # 某些 OCR/缩放会把快捷键一起识别出来，如“复制(C)”。
         if label.startswith("复制") and len(label) <= 8:
             return line
     return None
@@ -125,36 +135,16 @@ def looks_non_text(lines: Sequence[OcrLine]) -> bool:
     )
 
 
-def point_near_rect(
-    x: int,
-    y: int,
-    rect: tuple[int, int, int, int],
-    *,
-    margin: int = 24,
-) -> bool:
-    """右键菜单通常出现在光标处；用来排除上一次残留的菜单窗口。"""
-    left, top, right, bottom = rect
-    return (
-        left - margin <= x <= right + margin
-        and top - margin <= y <= bottom + margin
-    )
-
-
 def filter_menu_lines(
     lines: Sequence[OcrLine],
-    rect: tuple[int, int, int, int],
+    width: int,
+    height: int,
 ) -> list[OcrLine]:
-    """去掉菜单圆角/阴影处透出来的聊天文字，只保留菜单内部文字。
-
-    Qt 自绘菜单的 GetWindowRect 含一圈透明/阴影边；OCR 可能把后面的聊天
-    内容也读出来。若作业正文里恰好有“复制”，不过滤就可能误点聊天区。
-    """
-    width = max(1, rect[2] - rect[0])
-    height = max(1, rect[3] - rect[1])
-    left = width * 0.10
-    right = width * 0.95
-    top = height * 0.03
-    bottom = height * 0.97
+    """去掉菜单圆角/阴影处透出来的聊天文字。"""
+    left = width * 0.06
+    right = width * 0.98
+    top = height * 0.02
+    bottom = height * 0.98
     return [
         line
         for line in lines
@@ -165,23 +155,33 @@ def filter_menu_lines(
     ]
 
 
+def point_near_rect(
+    x: int,
+    y: int,
+    rect: tuple[int, int, int, int],
+    *,
+    margin: int = 24,
+) -> bool:
+    left, top, right, bottom = rect
+    return (
+        left - margin <= x <= right + margin
+        and top - margin <= y <= bottom + margin
+    )
+
+
 def candidate_points(
     rect: tuple[int, int, int, int],
     *,
-    scale: float = 1.0,
     attempts: int = 10,
 ) -> list[tuple[int, int]]:
-    """从聊天区底部向上生成右键候选点。
-
-    自己发出的消息（转发到文件传输助手的文字一定是自己发的）靠右显示，
-    所以 x 固定在右侧；家人短消息也不会落在气泡外。
-    """
+    """从聊天区底部向上生成右键候选点（坐标与 skill 的窗口 bounds 同空间）。"""
     left, top, right, bottom = rect
     height = max(1, bottom - top)
-    x = right - max(24, int(round(38 * scale)))
-    y = bottom - max(16, int(round(30 * scale)))
-    step = max(30, int(round(55 * scale)))
-    min_y = top + max(80, int(round(height * 0.30)))
+    # skill 的坐标空间是物理像素；距离右边缘 80px，避开滚动条和气泡留白。
+    x = right - 80
+    y = bottom - 60
+    step = 90
+    min_y = top + max(80, int(height * 0.30))
     points: list[tuple[int, int]] = []
     for _ in range(max(1, attempts)):
         if y <= min_y:
@@ -191,9 +191,141 @@ def candidate_points(
     return points
 
 
-# ---------------------------------------------------------------- 自动化部分
+def parse_windows(payload: str) -> list[WindowInfo]:
+    try:
+        data = json.loads(payload)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    windows: list[WindowInfo] = []
+    for item in data.get("windows") or []:
+        if not isinstance(item, dict):
+            continue
+        bounds = item.get("bounds") or {}
+        try:
+            rect = (
+                int(bounds.get("x", 0)),
+                int(bounds.get("y", 0)),
+                int(bounds.get("x", 0)) + int(bounds.get("width", 0)),
+                int(bounds.get("y", 0)) + int(bounds.get("height", 0)),
+            )
+            window_id = int(item.get("windowId", 0))
+        except (TypeError, ValueError):
+            continue
+        windows.append(
+            WindowInfo(
+                window_id=window_id,
+                pid=int(item.get("pid") or 0),
+                title=str(item.get("title") or ""),
+                bundle_id=str(item.get("bundleId") or ""),
+                bounds=rect,
+                focused=bool(item.get("isFocused")),
+                minimized=bool(item.get("minimized")),
+                on_screen=bool(item.get("isOnScreen", True)),
+                kind=str(item.get("kind") or ""),
+            )
+        )
+    return windows
 
-# Windows 自带 OCR 的小脚本；通过环境变量传路径，避免命令行转义问题。
+
+def select_wechat_window(windows: Sequence[WindowInfo]) -> WindowInfo | None:
+    candidates = [
+        window
+        for window in windows
+        if window.bundle_id.lower().startswith(_WECHAT_BUNDLES)
+        and window.on_screen
+        and not window.minimized
+        and window.area > 0
+    ]
+    if not candidates:
+        return None
+    titled = [
+        window
+        for window in candidates
+        if normalize_label(window.title).lower() in {"微信", "weixin", "wechat"}
+    ]
+    pool = titled or candidates
+    return max(pool, key=lambda window: window.area)
+
+
+def select_popup_window(
+    windows: Sequence[WindowInfo],
+    main: WindowInfo,
+    before_ids: set[int],
+    click: tuple[int, int],
+) -> WindowInfo | None:
+    candidates = []
+    for window in windows:
+        if window.window_id in before_ids or window.window_id == main.window_id:
+            continue
+        if not window.on_screen or window.minimized:
+            continue
+        if not window.bundle_id.lower().startswith(_WECHAT_BUNDLES):
+            continue
+        if window.area >= main.area * 0.7:
+            continue
+        left, top, right, bottom = window.bounds
+        center_x = (left + right) / 2
+        center_y = (top + bottom) / 2
+        if abs(center_x - click[0]) > 900 or abs(center_y - click[1]) > 900:
+            continue
+        candidates.append(window)
+    if not candidates:
+        return None
+    return min(candidates, key=lambda window: window.area)
+
+
+def parse_cursor(text: str) -> tuple[int, int] | None:
+    match = re.search(r"\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)", text or "")
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def parse_display_size(text: str) -> tuple[int, int] | None:
+    try:
+        data = json.loads(text)
+        width = int(data.get("width") or 0)
+        height = int(data.get("height") or 0)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def menu_region(
+    click: tuple[int, int],
+    screen: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    x, y = click
+    width, height = screen
+    return (
+        max(0, x - 160),
+        max(0, y - 800),
+        min(width, x + 620),
+        min(height, y + 500),
+    )
+
+
+def map_ocr_point(
+    origin: tuple[int, int, int, int],
+    image_size: tuple[int, int],
+    line: OcrLine,
+) -> tuple[int, int]:
+    left, top, right, bottom = origin
+    image_width = max(1, image_size[0])
+    image_height = max(1, image_size[1])
+    scale_x = (right - left) / image_width
+    scale_y = (bottom - top) / image_height
+    return (
+        int(left + (line.x + line.width / 2) * scale_x),
+        int(top + (line.y + line.height / 2) * scale_y),
+    )
+
+
+# ---------------------------------------------------------------- 内置 skill
+
+# Windows 自带 OCR 的小脚本；只用于校验右键菜单文字，不识别作业内容。
 _OCR_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -236,12 +368,25 @@ $json = [pscustomobject]@{ lines = $lines } | ConvertTo-Json -Depth 5 -Compress
 """
 
 _OCR_ENCODED = base64.b64encode(_OCR_SCRIPT.encode("utf-16-le")).decode()
-_WINDOW_CLASS_PREFIX = re.compile(r"^Qt\d+QWindowIcon$")
-_WECHAT_PROCESS_NAMES = {"weixin.exe", "wechat.exe"}
-_MENU_CLASSES = ("ToolSaveBits", "#32768", "QMenu")
 _POWERSHELL = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
-_dpi_ready = False
+# skill 的 desktop profile 工具足够完成只读复制；不暴露 type/key 之外的
+# 输入工具，也不暴露 open_application（不能启动第二个微信）。
+_SKILL_TOOLS = [
+    "list_windows",
+    "get_window",
+    "activate_window",
+    "screenshot",
+    "zoom",
+    "click",
+    "key",
+    "cursor_position",
+    "mouse_move",
+    "read_clipboard",
+    "get_frontmost_app",
+    "get_display_size",
+    "wait",
+]
 
 
 def _ensure_windows() -> None:
@@ -249,271 +394,208 @@ def _ensure_windows() -> None:
         raise WechatTextError("只有 Windows 电脑才能读取文件传输助手。")
 
 
-def _ensure_dpi_awareness() -> None:
-    """GetWindowRect/截图使用物理像素；微信 4.x 常见 150%/200% 缩放。"""
-    global _dpi_ready
-    if _dpi_ready:
-        return
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        with contextlib.suppress(Exception):
-            ctypes.windll.user32.SetProcessDPIAware()
-    _dpi_ready = True
+def _skill_entry(settings: Settings) -> Path:
+    override = os.getenv("DIDI_DESKTOP_SKILL_ENTRY", "").strip()
+    relative = Path(
+        "desktop-skill/node_modules/@zavora-ai/computer-use-mcp/dist/http.js"
+    )
+    candidates: list[Path] = []
+    if override:
+        candidates.append(Path(override))
+    for vendor in settings.vendor_dirs:
+        candidates.append(vendor / relative)
+    # 开发机：仓库根目录 vendor/desktop-skill
+    candidates.append(Path(__file__).resolve().parents[3] / "vendor" / relative)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise WechatTextError(
+        "内置桌面自动化组件缺失。请重新安装滴滴打印，"
+        "或在开发机运行 npm run prepare:desktop-skill。"
+    )
 
 
-def _dpi_scale(hwnd: int) -> float:
-    try:
-        dpi = int(ctypes.windll.user32.GetDpiForWindow(hwnd))
-        return max(1.0, dpi / 96.0)
-    except Exception:
-        return 1.0
+def resolve_skill_command(settings: Settings) -> tuple[str, Path, dict[str, str]]:
+    """返回 (node 可执行文件, HTTP server 入口, 环境变量)。"""
+    node = os.getenv("DIDI_DESKTOP_SKILL_NODE", "").strip()
+    if not node:
+        node = shutil.which("node") or ""
+    if not node:
+        raise WechatTextError(
+            "找不到 Node 运行时，内置桌面组件无法启动。请重新安装滴滴打印。"
+        )
+    entry = _skill_entry(settings)
+    env = dict(os.environ)
+    if (
+        os.getenv("DIDI_DESKTOP_SKILL_ELECTRON") == "1"
+        or "electron" in Path(node).name.lower()
+    ):
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+    return node, entry, env
 
 
-def _process_name(pid: int) -> str:
-    try:
-        import psutil
-
-        return psutil.Process(pid).name().lower()
-    except Exception:
-        return ""
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
-def _wechat_windows() -> list[WechatWindow]:
-    candidates: list[WechatWindow] = []
+class _SkillServer:
+    """每次用户点击时启动一次内置 MCP skill 的 loopback HTTP server。"""
 
-    def callback(hwnd: int, _lparam: object) -> bool:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.url = ""
+        self._process: subprocess.Popen | None = None
+
+    async def __aenter__(self) -> _SkillServer:
+        node, entry, env = resolve_skill_command(self.settings)
+        port = _free_port()
+        env["COMPUTER_USE_HTTP_PORT"] = str(port)
+        env["COMPUTER_USE_HTTP_HOST"] = "127.0.0.1"
+        env["COMPUTER_USE_PROFILE"] = "desktop"
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
-            cls = win32gui.GetClassName(hwnd)
-            if not (
-                cls == "WeChatMainWndForPC"
-                or _WINDOW_CLASS_PREFIX.match(cls)
-            ):
-                return True
-            _thread, pid = win32process.GetWindowThreadProcessId(hwnd)
-            if _process_name(pid) not in _WECHAT_PROCESS_NAMES:
-                return True
-            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-            area = max(0, right - left) * max(0, bottom - top)
-            candidates.append(
-                WechatWindow(
-                    hwnd=hwnd,
-                    pid=pid,
-                    visible=bool(win32gui.IsWindowVisible(hwnd)),
-                    minimized=bool(win32gui.IsIconic(hwnd)),
-                    area=area,
-                    title=win32gui.GetWindowText(hwnd) or "",
+            self._process = spawn.popen(
+                [node, str(entry)],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            raise WechatTextError(f"内置桌面组件启动失败：{exc}") from exc
+        await self._wait_until_ready(port)
+        self.url = f"http://127.0.0.1:{port}/mcp"
+        return self
+
+    async def _wait_until_ready(self, port: int) -> None:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if self._process is not None and self._process.poll() is not None:
+                detail = ""
+                if self._process.stderr is not None:
+                    detail = self._process.stderr.read().decode("utf-8", "replace")
+                raise WechatTextError(
+                    "内置桌面组件启动失败。"
+                    + (f" {detail[-300:]}" if detail.strip() else "")
                 )
-            )
-        except Exception:
-            return True
-        return True
-
-    win32gui.EnumWindows(callback, None)
-    return candidates
-
-
-def _best_window(candidates: Sequence[WechatWindow]) -> WechatWindow | None:
-    if not candidates:
-        return None
-    # 主窗口标题是“微信/Weixin”；优先它，避免误选独立聊天/图片窗口。
-    titled = [
-        item
-        for item in candidates
-        if normalize_label(item.title).lower() in {"微信", "weixin", "wechat"}
-    ]
-    pool = titled or list(candidates)
-    normal = [
-        item
-        for item in pool
-        if item.visible and not item.minimized and item.area > 0
-    ]
-    minimized = [item for item in pool if item.visible and item.minimized]
-    hidden = [item for item in pool if not item.visible and item.area > 0]
-    selected = normal or minimized or hidden
-    if not selected:
-        return None
-    return max(selected, key=lambda item: item.area)
-
-
-def _show_existing_window(candidate: WechatWindow) -> WechatWindow:
-    """微信常驻托盘时只恢复已有窗口，绝不启动第二个微信实例。"""
-    try:
-        win32gui.ShowWindow(candidate.hwnd, win32con.SW_SHOW)
-        win32gui.ShowWindow(candidate.hwnd, win32con.SW_RESTORE)
-        win32gui.SetWindowPos(
-            candidate.hwnd,
-            win32con.HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,
-        )
-    except Exception:
-        logger.debug("显示微信窗口失败", exc_info=True)
-    deadline = time.monotonic() + 1.5
-    while time.monotonic() < deadline:
-        if win32gui.IsWindow(candidate.hwnd) and win32gui.IsWindowVisible(
-            candidate.hwnd
-        ):
-            return WechatWindow(
-                hwnd=candidate.hwnd,
-                pid=candidate.pid,
-                visible=True,
-                minimized=bool(win32gui.IsIconic(candidate.hwnd)),
-                area=candidate.area,
-                title=candidate.title,
-            )
-        time.sleep(0.1)
-    raise WechatTextError(
-        "微信窗口在托盘里。请先手动打开微信窗口（点任务栏或托盘图标），"
-        "再点一次“获取文件传输助手内容”。"
-    )
-
-
-def _locate_wechat() -> WechatWindow:
-    candidates = _wechat_windows()
-    if not candidates:
-        raise WechatTextError(
-            "没有找到电脑微信。请先打开并登录微信，"
-            "再把老师发的文字转发到“文件传输助手”。"
-        )
-    best = _best_window(candidates)
-    if best is None:
-        raise WechatTextError(
-            "没有找到电脑微信窗口。请先打开并登录微信，再试一次。"
-        )
-    if not best.visible:
-        best = _show_existing_window(best)
-    return best
-
-
-def _force_foreground(hwnd: int) -> None:
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    foreground = win32gui.GetForegroundWindow()
-    current = win32api.GetCurrentThreadId()
-    threads: set[int] = set()
-    for window in (foreground, hwnd):
-        thread_id, _pid = win32process.GetWindowThreadProcessId(window)
-        if thread_id and thread_id != current:
-            threads.add(thread_id)
-    for thread_id in threads:
-        ctypes.windll.user32.AttachThreadInput(thread_id, current, True)
-    try:
-        win32gui.BringWindowToTop(hwnd)
-        win32gui.SetForegroundWindow(hwnd)
-    finally:
-        for thread_id in threads:
-            ctypes.windll.user32.AttachThreadInput(thread_id, current, False)
-
-
-def _activate(hwnd: int) -> None:
-    for _ in range(2):
-        _force_foreground(hwnd)
-        time.sleep(0.25)
-        if win32gui.GetForegroundWindow() == hwnd:
-            return
-    raise WechatTextError(
-        "无法切换到微信窗口。请先手动点一下微信，再点一次“获取文件传输助手内容”。"
-    )
-
-
-def _popup_windows(pid: int, main_hwnd: int) -> list[MenuInfo]:
-    popups: list[MenuInfo] = []
-
-    def callback(hwnd: int, _lparam: object) -> bool:
-        if hwnd == main_hwnd or not win32gui.IsWindowVisible(hwnd):
-            return True
-        _thread, window_pid = win32process.GetWindowThreadProcessId(hwnd)
-        if window_pid != pid:
-            return True
-        cls = win32gui.GetClassName(hwnd)
-        if not any(marker in cls for marker in _MENU_CLASSES):
-            return True
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        if right - left < 40 or bottom - top < 40:
-            return True
-        popups.append(MenuInfo(hwnd=hwnd, rect=(left, top, right, bottom)))
-        return True
-
-    win32gui.EnumWindows(callback, None)
-    return popups
-
-
-def _wait_for_menu(
-    pid: int,
-    main_hwnd: int,
-    before: set[int],
-    *,
-    timeout: float = 1.0,
-) -> MenuInfo | None:
-    deadline = time.monotonic() + timeout
-    fallback: MenuInfo | None = None
-    while time.monotonic() < deadline:
-        popups = _popup_windows(pid, main_hwnd)
-        fresh = [item for item in popups if item.hwnd not in before]
-        if fresh:
-            time.sleep(0.12)  # 等菜单完成淡入再截图
-            return fresh[0]
-        if popups and fallback is None:
-            fallback = popups[0]
-        time.sleep(0.04)
-    return fallback
-
-
-def _right_click(x: int, y: int) -> None:
-    win32api.SetCursorPos((x, y))
-    time.sleep(0.03)
-    win32api.mouse_event(win32con.MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
-    time.sleep(0.02)
-    win32api.mouse_event(win32con.MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
-
-
-def _left_click(x: int, y: int) -> None:
-    win32api.SetCursorPos((x, y))
-    time.sleep(0.03)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    time.sleep(0.02)
-    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-
-
-def _press_escape() -> None:
-    win32api.keybd_event(win32con.VK_ESCAPE, 0, 0, 0)
-    win32api.keybd_event(win32con.VK_ESCAPE, 0, win32con.KEYEVENTF_KEYUP, 0)
-
-
-def _clipboard_sequence() -> int:
-    return int(ctypes.windll.user32.GetClipboardSequenceNumber())
-
-
-def _read_clipboard_text() -> str | None:
-    for _ in range(10):
-        try:
-            win32clipboard.OpenClipboard()
             try:
-                if not win32clipboard.IsClipboardFormatAvailable(
-                    win32con.CF_UNICODETEXT
-                ):
-                    return None
-                return win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT) or ""
-            finally:
-                win32clipboard.CloseClipboard()
-        except Exception:
-            time.sleep(0.05)
-    raise WechatTextError(
-        "剪贴板正被其他程序占用，读取失败。请关闭其他复制工具后再试一次。"
-    )
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.close()
+                await writer.wait_closed()
+                return
+            except OSError:
+                await asyncio.sleep(0.1)
+        raise WechatTextError("内置桌面组件启动超时，请重试。")
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        process = self._process
+        self._process = None
+        if process is None or process.poll() is not None:
+            return
+        if os.name == "nt":
+            with contextlib.suppress(Exception):
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=10,
+                )
+        with contextlib.suppress(Exception):
+            process.kill()
 
 
-def _wait_clipboard_text(before_sequence: int, timeout: float = 2.0) -> str | None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if _clipboard_sequence() != before_sequence:
-            return _read_clipboard_text()
-        time.sleep(0.04)
-    return None
+class _Skill:
+    def __init__(self, session: ClientSession) -> None:
+        self.session = session
+
+    async def call(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        retries: int = 2,
+    ) -> tuple[str, list[Any]]:
+        last_text = ""
+        for attempt in range(max(1, retries)):
+            result = await self.session.call_tool(name, arguments or {})
+            text = _content_text(result.content)
+            last_text = text
+            if name in _ACTION_TOOLS:
+                if "stopped_by_user" in text:
+                    raise WechatTextError(
+                        "桌面操作已被停止。请重新点一次“获取文件传输助手内容”。"
+                    )
+                if "paused_by_user" in text:
+                    raise WechatTextError(
+                        "桌面操作被暂停了。请重新点一次“获取文件传输助手内容”。"
+                    )
+                if "user_active" in text and attempt + 1 < retries:
+                    await asyncio.sleep(_USER_ACTIVE_RETRY_SECONDS)
+                    continue
+            if result.isError:
+                raise WechatTextError(
+                    f"桌面自动化执行失败（{name}）：{last_text[:200]}"
+                )
+            return text, result.content
+        raise WechatTextError(
+            "桌面操作被用户活动打断。请在读取期间不要动鼠标和键盘，然后重试。"
+        )
+
+    async def text(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        retries: int = 2,
+    ) -> str:
+        text, _content = await self.call(name, arguments, retries=retries)
+        return text
+
+    async def json(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        retries: int = 2,
+    ) -> dict[str, Any]:
+        text = await self.text(name, arguments, retries=retries)
+        try:
+            data = json.loads(text)
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    async def image(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+    ) -> tuple[str, str]:
+        _text, content = await self.call(name, arguments)
+        for block in content:
+            if getattr(block, "type", "") == "image":
+                data = getattr(block, "data", "")
+                mime = getattr(block, "mimeType", None) or getattr(
+                    block, "mime_type", "image/png"
+                )
+                if data:
+                    return str(data), str(mime)
+        raise WechatTextError(f"桌面自动化没有返回截图（{name}），请重试。")
+
+
+def _content_text(content: Sequence[Any]) -> str:
+    parts: list[str] = []
+    for block in content:
+        if getattr(block, "type", "") == "text":
+            text = getattr(block, "text", "")
+            if text:
+                parts.append(str(text))
+    return "\n".join(parts)
+
+
+def _windows(payload: str) -> list[WindowInfo]:
+    return parse_windows(payload)
 
 
 def _ocr_png(png_path: Path) -> list[OcrLine]:
@@ -522,7 +604,7 @@ def _ocr_png(png_path: Path) -> list[OcrLine]:
         powershell = shutil.which("powershell.exe") or ""
     if not powershell:
         raise WechatTextError(
-            "找不到 Windows PowerShell，无法识别微信右键菜单。"
+            "找不到 Windows PowerShell，无法校验微信右键菜单。"
         )
     out_path = png_path.with_suffix(".json")
     env = dict(os.environ)
@@ -545,7 +627,7 @@ def _ocr_png(png_path: Path) -> list[OcrLine]:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except subprocess.TimeoutExpired as exc:
-        raise WechatTextError("识别微信右键菜单超时，请重试。") from exc
+        raise WechatTextError("校验微信右键菜单超时，请重试。") from exc
     if completed.returncode != 0 or not out_path.is_file():
         logger.warning(
             "微信菜单 OCR 失败 rc=%s stderr=%s",
@@ -553,13 +635,13 @@ def _ocr_png(png_path: Path) -> list[OcrLine]:
             completed.stderr.decode("utf-8", "replace")[:500],
         )
         raise WechatTextError(
-            "识别微信右键菜单失败。请重试；若反复失败，"
+            "校验微信右键菜单失败。请重试；若反复失败，"
             "请确认 Windows 已安装“中文（简体）”OCR 语言包。"
         )
     try:
         payload = json.loads(out_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise WechatTextError("识别微信右键菜单失败，请重试。") from exc
+        raise WechatTextError("校验微信右键菜单失败，请重试。") from exc
     lines: list[OcrLine] = []
     for item in payload.get("lines") or []:
         if not isinstance(item, dict):
@@ -567,153 +649,253 @@ def _ocr_png(png_path: Path) -> list[OcrLine]:
         text = str(item.get("text") or "")
         if not text.strip():
             continue
+        y = float(item.get("y") or 0)
+        bottom = float(item.get("h") or 0)
         lines.append(
             OcrLine(
                 text=text,
                 x=float(item.get("x") or 0),
-                y=float(item.get("y") or 0),
+                y=y,
                 width=float(item.get("w") or 0),
-                height=max(4.0, float(item.get("h") or 0) - float(item.get("y") or 0)),
+                height=max(4.0, bottom - y),
             )
         )
     return lines
 
 
-def _capture_rect(
-    rect: tuple[int, int, int, int],
-    png_path: Path,
-) -> None:
-    left, top, right, bottom = rect
-    virtual_left = win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN)
-    virtual_top = win32api.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN)
-    virtual_width = win32api.GetSystemMetrics(win32con.SM_CXVIRTUALSCREEN)
-    virtual_height = win32api.GetSystemMetrics(win32con.SM_CYVIRTUALSCREEN)
-    max_right = virtual_left + virtual_width
-    max_bottom = virtual_top + virtual_height
-    left = max(virtual_left, min(left, max_right - 1))
-    top = max(virtual_top, min(top, max_bottom - 1))
-    right = max(left + 1, min(right, max_right))
-    bottom = max(top + 1, min(bottom, max_bottom))
-    ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True).save(png_path)
+def _save_image(data: str, path: Path) -> ImageCapture:
+    try:
+        raw = base64.b64decode(data, validate=False)
+    except (ValueError, TypeError) as exc:
+        raise WechatTextError("桌面组件返回的截图无法解析，请重试。") from exc
+    path.write_bytes(raw)
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return ImageCapture(path=path, width=image.width, height=image.height)
+    except Exception as exc:
+        raise WechatTextError("桌面组件返回的截图无法读取，请重试。") from exc
+
+
+def _clipboard_sequence() -> int:
+    return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+
+
+_NON_TEXT_MESSAGE = (
+    "最后一条不是纯文字（可能是图片、文件、语音或聊天记录）。"
+    "请让老师的文字成为“文件传输助手”的最后一条，再试一次。"
+)
+_NO_WINDOW_MESSAGE = (
+    "请先手动打开电脑微信的「文件传输助手」窗口（不要最小化到托盘），"
+    "再点一次“获取文件传输助手内容”。"
+)
 
 
 class WechatDesktopReader:
-    """读取电脑微信最后一条消息；实例方法可被测试替换。"""
+    """确定性桌面 Agent：调用内置 skill 完成只读复制。"""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._lock = threading.Lock()
+        self._lock = asyncio.Lock()
 
     def _max_chars(self) -> int:
         return self.settings.wechat.desktop_read.max_text_chars
 
-    def capture_last_message(self) -> str:
+    async def capture_last_message(self) -> str:
         _ensure_windows()
         config = self.settings.wechat.desktop_read
         if not config.enabled:
             raise WechatTextError(
                 "读取文件传输助手已在配置中关闭（wechat.desktop_read.enabled）。"
             )
-        with self._lock:
-            return self._capture_locked()
+        async with self._lock:
+            try:
+                async with (
+                    _SkillServer(self.settings) as server,
+                    streamablehttp_client(server.url) as (read, write, _),
+                    ClientSession(read, write) as session,
+                ):
+                    await session.initialize()
+                    available = {
+                        tool.name for tool in (await session.list_tools()).tools
+                    }
+                    missing = sorted(set(_SKILL_TOOLS) - available)
+                    if missing:
+                        raise WechatTextError(
+                            "内置桌面 skill 缺少必要工具："
+                            + "、".join(missing)
+                            + "。请重新安装滴滴打印。"
+                        )
+                    text = await asyncio.wait_for(
+                        self._capture(session),
+                        timeout=config.capture_timeout_seconds,
+                    )
+            except TimeoutError as exc:
+                raise WechatTextError(
+                    "读取微信内容超时了。请确认微信窗口已打开、最后一条是文字后重试。"
+                ) from exc
+            if len(text) > self._max_chars():
+                raise WechatTextError(
+                    f"文字太长了（{len(text)} 字，最多 {self._max_chars()} 字）。"
+                    "请把作业分成几条转发后分次打印。"
+                )
+            logger.info("已读取文件传输助手最后一条：%d 字", len(text))
+            return text
 
-    def _capture_locked(self) -> str:
-        _ensure_dpi_awareness()
-        # 先记住触发前的窗口和鼠标；微信在托盘时启动它可能改变前台窗口。
-        previous_foreground = win32gui.GetForegroundWindow()
-        previous_cursor = win32api.GetCursorPos()
-        window = _locate_wechat()
+    async def _capture(self, session: ClientSession) -> str:
+        skill = _Skill(session)
+        # 等过 skill 的 user-active guard；用户刚点完按钮，避免第一次操作被拒。
+        await asyncio.sleep(_USER_ACTIVE_INITIAL_WAIT)
+
+        cursor = parse_cursor(await skill.text("cursor_position"))
+        windows = _windows(await skill.text("list_windows"))
+        previous = next((window for window in windows if window.focused), None)
+        main = select_wechat_window(windows)
+        if main is None:
+            raise WechatTextError(_NO_WINDOW_MESSAGE)
+
+        activation = await skill.json(
+            "activate_window", {"window_id": main.window_id}
+        )
+        if activation.get("activated") is False:
+            raise WechatTextError(
+                "无法激活微信窗口。请先手动点一下微信窗口，再重试。"
+            )
+        await asyncio.sleep(0.45)
+        windows = _windows(await skill.text("list_windows"))
+        main = next(
+            (window for window in windows if window.window_id == main.window_id),
+            None,
+        )
+        if main is None or not main.on_screen:
+            raise WechatTextError(_NO_WINDOW_MESSAGE)
+        if not main.focused:
+            # 有些版本第一次激活只把窗口提到前台，需要再点一次。
+            await skill.call("activate_window", {"window_id": main.window_id})
+            await asyncio.sleep(0.35)
+            windows = _windows(await skill.text("list_windows"))
+            main = next(
+                (window for window in windows if window.window_id == main.window_id),
+                None,
+            )
+            if main is None or not main.focused:
+                raise WechatTextError(
+                    "无法把微信窗口切到前台。请先手动点一下微信窗口，再重试。"
+                )
+
+        screen = parse_display_size(await skill.text("get_display_size")) or (
+            max(main.bounds[2], 1920) + 800,
+            max(main.bounds[3], 1080) + 800,
+        )
+
         workdir = Path(tempfile.mkdtemp(prefix="didi-print-wechat-"))
         try:
-            _activate(window.hwnd)
-            rect = win32gui.GetWindowRect(window.hwnd)
-            scale = _dpi_scale(window.hwnd)
-            points = candidate_points(rect, scale=scale)
-            logger.info(
-                "开始读取文件传输助手：窗口 %s，候选点 %d 个",
-                rect,
-                len(points),
-            )
-            for attempt, (x, y) in enumerate(points, start=1):
-                before = {item.hwnd for item in _popup_windows(window.pid, window.hwnd)}
-                _right_click(x, y)
-                menu = _wait_for_menu(window.pid, window.hwnd, before)
-                if menu is None or not point_near_rect(x, y, menu.rect):
-                    _press_escape()
-                    time.sleep(0.1)
-                    continue
-
+            for attempt, (x, y) in enumerate(candidate_points(main.bounds), start=1):
+                before_ids = {window.window_id for window in windows}
+                await skill.call(
+                    "click",
+                    {
+                        "coordinate": [x, y],
+                        "button": "right",
+                        "focus_strategy": "best_effort",
+                    },
+                )
+                await asyncio.sleep(0.35)
+                windows = _windows(await skill.text("list_windows"))
+                popup = select_popup_window(windows, main, before_ids, (x, y))
                 png_path = workdir / f"menu-{attempt}.png"
-                try:
-                    _capture_rect(menu.rect, png_path)
-                    lines = filter_menu_lines(_ocr_png(png_path), menu.rect)
-                except WechatTextError:
-                    _press_escape()
-                    raise
+
+                if popup is not None:
+                    data, _mime = await skill.image(
+                        "screenshot",
+                        {"target_window_id": popup.window_id, "quality": 0},
+                    )
+                    image = _save_image(data, png_path)
+                    origin = popup.bounds
+                    lines = filter_menu_lines(
+                        _ocr_png(png_path), image.width, image.height
+                    )
+                else:
+                    region = menu_region((x, y), screen)
+                    data, _mime = await skill.image(
+                        "zoom",
+                        {"region": list(region), "quality": 0},
+                    )
+                    image = _save_image(data, png_path)
+                    origin = region
+                    lines = filter_menu_lines(
+                        _ocr_png(png_path), image.width, image.height
+                    )
+
                 if not lines:
-                    _press_escape()
+                    await self._escape(skill)
                     raise WechatTextError(
-                        "识别微信右键菜单失败，请重试；若反复失败，"
+                        "校验微信右键菜单失败，请重试；若反复失败，"
                         "请确认 Windows 已安装“中文（简体）”OCR 语言包。"
                     )
 
                 copy_line = pick_copy_line(lines)
-                # 必须确认是“消息菜单”（转发/收藏/多选/引用/删除），
-                # 避免把输入框草稿或选中文字的“复制”当成消息内容。
+                # 必须确认是“消息菜单”，避免把输入框草稿/选中文字的复制当成消息。
                 if copy_line is not None and is_message_menu(lines):
-                    center_x = int(
-                        menu.rect[0] + copy_line.x + copy_line.width / 2
-                    )
-                    center_y = int(
-                        menu.rect[1] + copy_line.y + copy_line.height / 2
-                    )
                     before_sequence = _clipboard_sequence()
-                    _left_click(center_x, center_y)
-                    text = _wait_clipboard_text(before_sequence)
+                    click_x, click_y = map_ocr_point(
+                        origin, (image.width, image.height), copy_line
+                    )
+                    await skill.call(
+                        "click",
+                        {"coordinate": [click_x, click_y], "button": "left"},
+                    )
+                    text = await self._wait_clipboard_text(skill, before_sequence)
                     if text is None:
                         raise WechatTextError(
                             "复制没有成功。请重试；读取过程中请不要动鼠标和键盘。"
                         )
                     if not text.strip():
-                        raise WechatTextError(self._non_text_message())
-                    if len(text) > self._max_chars():
-                        raise WechatTextError(
-                            f"文字太长了（{len(text)} 字，最多 "
-                            f"{self._max_chars()} 字）。请把作业分成几条转发后分次打印。"
-                        )
-                    logger.info(
-                        "已读取文件传输助手最后一条：%d 字（第 %d 次尝试）",
-                        len(text),
-                        attempt,
-                    )
+                        raise WechatTextError(_NON_TEXT_MESSAGE)
                     return text
 
-                _press_escape()
-                time.sleep(0.12)
+                await self._escape(skill)
                 if copy_line is None and (
                     looks_non_text(lines) or is_message_menu(lines)
                 ):
-                    raise WechatTextError(self._non_text_message())
-
+                    raise WechatTextError(_NON_TEXT_MESSAGE)
             raise WechatTextError(
                 "没有找到可以复制的文字消息。请打开“文件传输助手”，"
                 "确认老师的文字是最后一条后再试一次。"
             )
         finally:
-            try:
-                win32api.SetCursorPos(previous_cursor)
-            except Exception:
-                logger.debug("恢复鼠标位置失败", exc_info=True)
-            if previous_foreground and win32gui.IsWindow(previous_foreground):
-                try:
-                    win32gui.SetForegroundWindow(previous_foreground)
-                except Exception:
-                    logger.debug("恢复前台窗口失败", exc_info=True)
+            if cursor is not None:
+                with contextlib.suppress(Exception):
+                    await skill.call(
+                        "mouse_move",
+                        {"coordinate": [cursor[0], cursor[1]]},
+                        retries=1,
+                    )
+            if previous is not None:
+                with contextlib.suppress(Exception):
+                    await skill.call(
+                        "activate_window",
+                        {"window_id": previous.window_id},
+                        retries=1,
+                    )
             shutil.rmtree(workdir, ignore_errors=True)
 
-    @staticmethod
-    def _non_text_message() -> str:
-        return (
-            "最后一条不是纯文字（可能是图片、文件、语音或聊天记录）。"
-            "请让老师的文字成为“文件传输助手”的最后一条，再试一次。"
-        )
+    async def _escape(self, skill: _Skill) -> None:
+        with contextlib.suppress(Exception):
+            await skill.call("key", {"text": "escape"}, retries=1)
+        await asyncio.sleep(0.12)
+
+    async def _wait_clipboard_text(
+        self,
+        skill: _Skill,
+        before_sequence: int,
+        timeout: float = 2.5,
+    ) -> str | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if _clipboard_sequence() != before_sequence:
+                text = await skill.text("read_clipboard", retries=1)
+                return text
+            await asyncio.sleep(0.05)
+        return None

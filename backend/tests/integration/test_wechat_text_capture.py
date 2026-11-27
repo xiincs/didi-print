@@ -29,7 +29,11 @@ def local_client(settings, monkeypatch):
 
 def _fake_capture(monkeypatch, client, result: str = _TEXT) -> None:
     reader = client.app.state.runtime.wechat_text_reader
-    monkeypatch.setattr(reader, "capture_last_message", lambda: result)
+
+    async def fake() -> str:
+        return result
+
+    monkeypatch.setattr(reader, "capture_last_message", fake)
 
 
 def test_capture_returns_text_and_preview(local_client, monkeypatch) -> None:
@@ -60,7 +64,7 @@ def test_capture_rejects_non_loopback(settings) -> None:
 def test_capture_reports_non_text_error(local_client, monkeypatch) -> None:
     reader = local_client.app.state.runtime.wechat_text_reader
 
-    def fail() -> str:
+    async def fail() -> str:
         raise WechatTextError("最后一条不是纯文字。")
 
     monkeypatch.setattr(reader, "capture_last_message", fail)

@@ -9,6 +9,9 @@
     "frontend"
   ],
   "scripts": {
+    "prepare:desktop-skill": "node scripts/prepare-desktop-skill.mjs",
+    "predev": "node scripts/prepare-desktop-skill.mjs",
+    "predist": "node scripts/prepare-desktop-skill.mjs",
     "dev": "concurrently -k -n web,electron -c green,magenta \"npm:dev:web\" \"npm:dev:electron\"",
     "dev:web": "npm --prefix frontend run dev",
     "dev:electron": "npm run build:electron && wait-on http://127.0.0.1:5173 && electron .",

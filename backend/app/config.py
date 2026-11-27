@@ -56,6 +56,8 @@ class DesktopReadSection(_Section):
     last_message_only: bool = True
     # 单条文字超过这个长度就提示分次获取，不静默截断。
     max_text_chars: int = Field(default=10000, ge=100, le=50000)
+    # 内置桌面 Agent（skill 调用）的最长执行时间。
+    capture_timeout_seconds: int = Field(default=45, ge=10, le=120)
 
 
 class WechatSection(_Section):
