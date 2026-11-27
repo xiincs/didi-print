@@ -4,6 +4,7 @@ import AppIcon from '../components/AppIcon.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
 import PagePickerModal from '../components/PagePickerModal.vue';
 import { api } from '../api/client';
+import transferIcon from '../assets/proto/icon_transfer.png';
 import { useAppStore } from '../stores/app';
 import type { CustomChatResult, CustomDocument, PrintOptions } from '../types';
 import { parsePageRange } from '../utils/pageRange';
@@ -391,7 +392,7 @@ async function printIt(): Promise<void> {
               @click="openWechatConfirm"
             >
               <span class="wechat-cta-icon">
-                <AppIcon name="file" :size="18" />
+                <img :src="transferIcon" alt="" />
               </span>
               <span class="wechat-cta-text">
                 <strong>获取文件传输助手内容</strong>
@@ -770,10 +771,14 @@ async function printIt(): Promise<void> {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: #2f7cf6;
+  overflow: hidden;
+}
+
+.wechat-cta-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .wechat-cta-text {
