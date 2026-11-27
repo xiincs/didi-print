@@ -35,6 +35,8 @@ const icons: Record<string, string> = {
     '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="16" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="14" cy="15" r="1" fill="currentColor" stroke="none"/>',
   chevron:
     '<path d="m6 9.5 6 6 6-6"/>',
+  expand:
+    '<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>',
 };
 
 const props = withDefaults(defineProps<{ name: string; size?: number }>(), { size: 22 });

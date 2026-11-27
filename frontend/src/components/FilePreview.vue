@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import type { FileItem, ImageReport } from '../types';
 import { api } from '../api/client';
 import AppIcon from './AppIcon.vue';
+import ImageZoomModal from './ImageZoomModal.vue';
 import LoadingSpinner from './LoadingSpinner.vue';
 
 const props = withDefaults(
@@ -174,6 +175,34 @@ const zoomPercent = computed(() => Math.round(scale.value * 100));
 const imageStyle = computed(() => ({
   transform: `translate(${offsetX.value}px, ${offsetY.value}px) scale(${scale.value})`,
 }));
+
+// 全屏灯箱：展示当前文件的所有预览页，打开时定位到当前页。
+const fullscreenOpen = ref(false);
+
+const fullscreenImages = computed(() => {
+  const file = props.file;
+  if (!file || loading.value || error.value || effectivePageCount.value <= 0) {
+    return [];
+  }
+  const count = effectivePageCount.value;
+  return Array.from({ length: count }, (_, index) => {
+    const pageNumber = index + 1;
+    return {
+      src: isImage.value
+        ? api.filePageUrl(
+            file.id,
+            pageNumber,
+            undefined,
+            variant.value,
+            report.value?.revision,
+          )
+        : api.filePageUrl(file.id, pageNumber),
+      label: count > 1 ? `第 ${pageNumber} 页` : file.name,
+    };
+  });
+});
+
+const fullscreenInitial = computed(() => Math.max(0, page.value - 1));
 
 function clampScale(value: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
@@ -445,6 +474,16 @@ const summary = computed(() => {
           >
             +
           </button>
+          <span class="zoom-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="fullscreen-button"
+            aria-label="全屏查看"
+            title="全屏查看"
+            @click="fullscreenOpen = true"
+          >
+            <AppIcon name="expand" :size="15" />
+          </button>
         </div>
         <div
           v-if="(loading && !aiWorking) || Boolean(error) || effectivePageCount <= 0"
@@ -521,6 +560,14 @@ const summary = computed(() => {
       <p>选择一个文件看看</p>
     </div>
   </section>
+
+  <ImageZoomModal
+    :open="fullscreenOpen"
+    :title="props.file?.name ?? ''"
+    :images="fullscreenImages"
+    :initial="fullscreenInitial"
+    @close="fullscreenOpen = false"
+  />
 </template>
 
 <style scoped>
@@ -771,6 +818,20 @@ const summary = computed(() => {
   min-width: 48px;
   font-size: 11px;
   color: #5f7f9f;
+}
+
+.zoom-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: #e3eef9;
+}
+
+.zoom-tools .fullscreen-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
 }
 
 .placeholder {
