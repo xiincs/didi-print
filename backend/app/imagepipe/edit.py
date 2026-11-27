@@ -199,6 +199,26 @@ def _enhance_page(
     return page
 
 
+def _apply_erasures(
+    image: Image.Image, erasures: Any, page: int
+) -> Image.Image:
+    """在最终页面上填白指定矩形；用于擦掉纸边黑边、键盘残留、污点。"""
+    regions = erasures.for_page(page) if getattr(erasures, "active", False) else []
+    if not regions:
+        return image
+    draw = ImageDraw.Draw(image)
+    fill = 255 if image.mode == "L" else (255, 255, 255)
+    width, height = image.size
+    for region in regions:
+        x0, y0, x1, y1 = region.box
+        left = max(0, min(width - 1, int(round(x0 * width))))
+        top = max(0, min(height - 1, int(round(y0 * height))))
+        right = max(left + 1, min(width, int(round(x1 * width))))
+        bottom = max(top + 1, min(height, int(round(y1 * height))))
+        draw.rectangle((left, top, right - 1, bottom - 1), fill=fill)
+    return image
+
+
 def render_plan(
     source: Image.Image,
     plan: EditPlan,
@@ -235,11 +255,13 @@ def render_plan(
     pages = _split_pages(image, plan)
 
     results: list[Image.Image] = []
-    for page in pages:
+    for index, page in enumerate(pages, start=1):
         try:
             page = _enhance_page(page, plan, low_res=low_res)
         except Exception:
             logger.exception("图片增强失败，改用原图")
+        # 擦除在增强之后：白底/去阴影处理产生的黑边、残留也能一并盖掉。
+        page = _apply_erasures(page, plan.erasures, index)
         if max_long_edge is not None:
             page = resize_long_edge(page, max_long_edge)
         if grayscale:
@@ -357,7 +379,7 @@ def crop_overlay_image(
     path: Path,
     plan: EditPlan,
     *,
-    max_edge: int = 1600,
+    max_edge: int = 2000,
 ) -> Image.Image:
     """原图叠加当前裁剪线 + 0.1 网格，供 Agent 校准四角。
 
@@ -429,9 +451,12 @@ def verify_crop_images(
     *,
     size: int = 512,
 ) -> list[tuple[str, str, str]]:
-    """返回四个原图分辨率角部局部图，帮助 Agent 确认没有切字。
+    """返回原图分辨率的裁剪检查图：四角 + 四条完整边带。
 
-    每条记录为 ``(label, base64, mime)``。裁剪线用红色画在局部图上。
+    只检查四角或四个边中点会漏掉“边中切字”：例如第 76 页右边缘在页面
+    62% 高度处切掉一个“玩”字，而四角和边中点都正常。这里把左右边整条、
+    上下边整条各做成一条带子，模型能看到边上任意位置的切字；四角单独
+    拼成 2×2，仍是判断“四角是否贴住纸边”的主视图。
     """
     points = _plan_crop_points(plan)
     if len(points) != 4:
@@ -439,32 +464,144 @@ def verify_crop_images(
     oriented = _oriented_source(path, plan.rotation)
     try:
         width, height = oriented.size
-        crops: list[tuple[str, str, str]] = []
-        labels = ["左上角", "右上角", "右下角", "左下角"]
         pixel_points = [(x * width, y * height) for x, y in points]
-        for index, (px, py) in enumerate(pixel_points):
-            half = max(64, size // 2)
-            left = int(round(px - half))
-            top = int(round(py - half))
-            left = max(0, min(max(0, width - size), left))
-            top = max(0, min(max(0, height - size), top))
-            right = min(width, left + size)
-            bottom = min(height, top + size)
+
+        def _tile(
+            left: int, top: int, right: int, bottom: int, label: str
+        ) -> Image.Image:
+            left = max(0, min(width - 1, left))
+            top = max(0, min(height - 1, top))
+            right = max(left + 1, min(width, right))
+            bottom = max(top + 1, min(height, bottom))
             crop = oriented.crop((left, top, right, bottom)).convert("RGB")
             draw = ImageDraw.Draw(crop)
             # 画出整个裁剪多边形；PIL 会自动裁掉画布外的部分。
             local = [(x - left, y - top) for x, y in pixel_points]
             draw.line([*local, local[0]], fill=(230, 40, 30), width=3)
-            cx, cy = px - left, py - top
-            draw.ellipse(
-                (cx - 7, cy - 7, cx + 7, cy + 7),
-                outline=(230, 40, 30),
-                width=3,
+            draw.rectangle((0, 0, 68, 18), fill=(255, 255, 255))
+            draw.text((4, 3), label, fill=(200, 30, 20))
+            return crop
+
+        # 1) 四角 2×2。
+        corner_tiles: list[Image.Image] = []
+        half = max(64, size // 2)
+        for (px, py), label in zip(
+            pixel_points, ["LT", "RT", "RB", "LB"], strict=False
+        ):
+            left = max(0, min(max(0, width - size), int(round(px - half))))
+            top = max(0, min(max(0, height - size), int(round(py - half))))
+            corner_tiles.append(
+                _tile(left, top, left + size, top + size, label)
             )
-            data, mime = encode_image(crop, format="PNG")
-            crop.close()
-            crops.append((labels[index], data, mime))
-        return crops
+        corner_montage = Image.new("RGB", (size * 2, size * 2), (255, 255, 255))
+        for index, tile in enumerate(corner_tiles):
+            corner_montage.paste(tile, ((index % 2) * size, (index // 2) * size))
+            tile.close()
+        corner_data, corner_mime = encode_image(
+            corner_montage, format="JPEG", quality=92
+        )
+        corner_montage.close()
+
+        # 2) 左右两条完整边带（全高），能覆盖边上任意高度的切字。
+        band = max(160, size // 2)
+        vertical_tiles: list[Image.Image] = []
+        for edge, label in (([3, 0], "LEFT"), ([1, 2], "RIGHT")):
+            xs = [pixel_points[index][0] for index in edge]
+            center_x = sum(xs) / len(xs)
+            vertical_tiles.append(
+                _tile(
+                    int(round(center_x - band)),
+                    0,
+                    int(round(center_x + band)),
+                    height,
+                    label,
+                )
+            )
+        max_h = 2048
+        vertical_scaled: list[Image.Image] = []
+        for tile in vertical_tiles:
+            if tile.height > max_h:
+                ratio = max_h / tile.height
+                vertical_scaled.append(
+                    tile.resize(
+                        (max(1, int(tile.width * ratio)), max_h),
+                        Image.Resampling.LANCZOS,
+                    )
+                )
+                tile.close()
+            else:
+                vertical_scaled.append(tile)
+        vertical_width = sum(tile.width for tile in vertical_scaled)
+        vertical_height = max(tile.height for tile in vertical_scaled)
+        vertical_montage = Image.new(
+            "RGB", (vertical_width, vertical_height), (255, 255, 255)
+        )
+        x_offset = 0
+        for tile in vertical_scaled:
+            vertical_montage.paste(tile, (x_offset, 0))
+            x_offset += tile.width
+            tile.close()
+        vertical_data, vertical_mime = encode_image(
+            vertical_montage, format="JPEG", quality=92
+        )
+        vertical_montage.close()
+
+        # 3) 上下两条完整边带（全宽）。
+        horizontal_tiles: list[Image.Image] = []
+        for edge, label in (([0, 1], "TOP"), ([2, 3], "BOTTOM")):
+            ys = [pixel_points[index][1] for index in edge]
+            center_y = sum(ys) / len(ys)
+            horizontal_tiles.append(
+                _tile(
+                    0,
+                    int(round(center_y - band)),
+                    width,
+                    int(round(center_y + band)),
+                    label,
+                )
+            )
+        max_w = 2048
+        horizontal_scaled: list[Image.Image] = []
+        for tile in horizontal_tiles:
+            if tile.width > max_w:
+                ratio = max_w / tile.width
+                horizontal_scaled.append(
+                    tile.resize(
+                        (max_w, max(1, int(tile.height * ratio))),
+                        Image.Resampling.LANCZOS,
+                    )
+                )
+                tile.close()
+            else:
+                horizontal_scaled.append(tile)
+        horizontal_width = max(tile.width for tile in horizontal_scaled)
+        horizontal_height = sum(tile.height for tile in horizontal_scaled)
+        horizontal_montage = Image.new(
+            "RGB", (horizontal_width, horizontal_height), (255, 255, 255)
+        )
+        y_offset = 0
+        for tile in horizontal_scaled:
+            horizontal_montage.paste(tile, (0, y_offset))
+            y_offset += tile.height
+            tile.close()
+        horizontal_data, horizontal_mime = encode_image(
+            horizontal_montage, format="JPEG", quality=92
+        )
+        horizontal_montage.close()
+
+        return [
+            ("裁剪四角（LT/RT/RB/LB）", corner_data, corner_mime),
+            (
+                "左右整条边检查（LEFT/RIGHT，红线是裁剪线）",
+                vertical_data,
+                vertical_mime,
+            ),
+            (
+                "上下整条边检查（TOP/BOTTOM，红线是裁剪线）",
+                horizontal_data,
+                horizontal_mime,
+            ),
+        ]
     finally:
         oriented.close()
 

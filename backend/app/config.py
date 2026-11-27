@@ -130,13 +130,18 @@ class ImageSection(_Section):
     grayscale_for_mono: bool = True
     max_parallel: int = Field(default=1, ge=1, le=4)
     # 所有图片先由 DeepSeek 视觉 Agent 判断，再决定是否整理。
-    # 发送原图（可通过 ai_max_image_edge 显式限制，默认 0 = 不缩放）。
+    # 发送给模型的图片默认长边 2048；设 0 表示发送原图（长边 4096 的
+    # 微信照片会让每轮 prompt 和思考量急剧变大）。zoom/verify_crop 仍看原图。
     ai_review: bool = True
     ai_timeout_seconds: float = Field(default=600, ge=10, le=900)
     ai_max_steps: int = Field(default=60, ge=2, le=100)
-    ai_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
+    # DeepSeek 推理模型的 reasoning_content 也占用 max_tokens；2048 会在
+    # 规划四角/拆页时被思考耗尽，返回 finish_reason=length 且没有工具调用。
+    ai_max_output_tokens: int = Field(default=8192, ge=256, le=8192)
     ai_max_pages: int = Field(default=4, ge=1, le=4)
-    ai_max_image_edge: int = Field(default=0, ge=0, le=8192)
+    ai_max_image_edge: int = Field(default=2048, ge=0, le=8192)
+    # 模型未完成（输出被截断/连续空响应）时，后台队列是否立即重跑一次。
+    ai_retry_incomplete: bool = True
     # 同时整理几张图片；Agent 主要是网络等待，低配机建议 2~3。
     ai_concurrency: int = Field(default=3, ge=1, le=6)
     # 以下字段是旧版本地规则流程的配置，保留用于兼容已有 config.yaml；
@@ -151,6 +156,7 @@ class AgentSection(_Section):
     enabled: bool = True
     provider: Literal["deepseek"] = "deepseek"
     base_url: str = "https://api.deepseek.com"
+    # deepseek-flash 是 1M 上下文模型；API 不接受 Claude Code 风格的 [1m] 后缀。
     model: str = "deepseek-flash"
     api_key_env: str = "DEEPSEEK_API_KEY"
     web_search: bool = True

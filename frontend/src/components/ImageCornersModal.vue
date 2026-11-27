@@ -52,8 +52,12 @@ const polygonPoints = computed(() =>
 
 const hasManualCorners = computed(() => Boolean(props.report?.corners?.length));
 
+// 四角允许拖到照片边框外：纸边被画面截断时，只有让角点落在画面外，
+// 裁剪边才能贴住纸边。超出部分后端渲染为白底。
+const CORNER_MARGIN = 0.35;
+
 function clamp(value: number): number {
-  return Math.min(0.995, Math.max(0.005, value));
+  return Math.min(1 + CORNER_MARGIN, Math.max(-CORNER_MARGIN, value));
 }
 
 function fullCorners(): Point[] {
@@ -208,8 +212,8 @@ function drawImage(image: HTMLImageElement): void {
   context.clearRect(0, 0, outWidth, outHeight);
   context.drawImage(rotated, 0, 0);
 
-  // 放大镜从四周补白的画布取图，角点贴边时中心仍能看到纸边。
-  const pad = Math.max(48, Math.round(Math.max(outWidth, outHeight) * 0.04));
+  // 放大镜从四周补白的画布取图；角点拖到画面外时，放大镜里仍能看到纸边。
+  const pad = Math.max(48, Math.round(Math.max(outWidth, outHeight) * 0.28));
   const padded = document.createElement('canvas');
   padded.width = outWidth + pad * 2;
   padded.height = outHeight + pad * 2;
@@ -453,6 +457,7 @@ function close(): void {
               <h2>拖动四个角贴住纸张边缘</h2>
               <p class="sub">
                 可以是不规则四边形，不要求矩形；按左上 → 右上 → 右下 → 左下拖动。
+                纸边被照片边框截断时，可以把角拖到画面外，超出部分会自动填白。
                 拖动时旁边会显示放大镜；松开后可用方向键微调（按住 Shift 加速）。
                 <template v-if="rotation">
                   当前已按打印方向旋转 {{ rotation }}° 显示，直接在正向页面上框选即可。
@@ -609,7 +614,9 @@ function close(): void {
   min-height: 0;
   display: flex;
   justify-content: center;
-  overflow: auto;
+  /* 四角可以拖到画面外，不能裁掉超出画布的把手和红线。 */
+  overflow: visible;
+  padding: 34px 40px;
 }
 
 .editor {
@@ -628,7 +635,7 @@ function close(): void {
 .page-canvas {
   display: block;
   max-width: 100%;
-  max-height: 66vh;
+  max-height: 60vh;
   width: auto;
   height: auto;
   border-radius: 4px;

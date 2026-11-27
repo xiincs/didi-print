@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from openai import APIError, AsyncOpenAI
+from PIL import Image, ImageDraw
 
 from app.config import Settings
 from app.imagepipe.analysis import detect_page_hint
@@ -37,10 +38,12 @@ from app.imagepipe.edit_plan import (
     CropPlan,
     EditPlan,
     EnhancePlan,
+    EraserRegion,
     ImageAIResult,
     SplitPlan,
 )
 from app.imagepipe.enhance import open_image
+from app.imagepipe.trace import ImageTrace
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +52,19 @@ _MAX_ZOOM_CALLS = 6
 _MAX_INSPECT_CALLS = 3
 _MAX_DETECT_CALLS = 2
 _MAX_SHOW_CROP_CALLS = 3
-_MAX_CROP_CHANGES = 8
+_MAX_CROP_CHANGES = 12
 _MAX_RECT_CROPS = 1
 _READ_ONLY_TOOLS = {"zoom", "inspect", "detect_page", "show_crop"}
+# 每个改图工具成功执行前保存一份计划快照，undo 逐步回退。
+_MAX_UNDO = 20
+
+# DeepSeek 推理模型把 reasoning_content 也计入 max_tokens。输出被截断时
+# 不写回空 assistant 消息，而是压缩思考后重试；最多重试 2 次。
+_MAX_LENGTH_RETRIES = 2
+_SAFE_OUTPUT_TOKENS = 8192
+# 原图 + 最近 4 张工具图即可覆盖 zoom×2、split 4 页和 verify 八点拼图；
+# 保留太多图片会让后续每一步的思考量继续膨胀。
+_CONTEXT_IMAGE_TAIL = 4
 
 
 class ImageEditAgentError(RuntimeError):
@@ -81,13 +94,21 @@ classify 的 reason 用一句中文说明；confidence 0~1。classify 之前不�
 1. 方向：文字应该是正的。需要时 set_rotation（0/90/180/270），微调用 set_deskew。
 2. 裁剪：先用 detect_page 拿候选四角（只是候选，必须自己看图确认），或直接
    set_crop。矩形只允许一次粗定位；之后必须改用 set_crop(quad) 沿纸边/文字行
-   重设四角，不要反复调矩形。只要用了裁剪，finish 前必须调用 verify_crop
-   和 show_crop：verify_crop 看原图分辨率的四角局部图，show_crop 看整页红线
-   + 0.1 网格。对照纸边确认四角贴住、没有切字；不准就再 set_crop，再看一次。
+   重设四角，不要反复调矩形。如果纸边被照片边框截断（例如摊开的书页超出
+   画面），四角可以略超出 0~1（最多 ±0.35）；超出部分会填白，这样裁剪边
+   才能贴住纸边，不要为了把角拉回画面内而切掉内容或留下背景。
+   只要用了裁剪，finish 前必须调用 verify_crop
+   和 show_crop：verify_crop 会给三张原图分辨率的检查图——四角（LT/RT/RB/LB）、
+   左右整条边（LEFT/RIGHT）、上下整条边（TOP/BOTTOM）；show_crop 看整页红线
+   + 0.1 网格。四角看纸边和切字，整条边带看任意高度有没有切到文字/插图；
+   不准就再 set_crop，再看一次。
    四角验收不只看有没有切字，还要看方向：四边形的上边/下边应与文字行平行
    （文字行向右下倾斜时，右上角相应下移，上边也向右下倾斜；反之亦然）；
    左右边沿文字列/纸边。show_crop 的整页红线和 0.1 网格就是用来校这个的。
-   宁可多留白，不可切内容。裁剪最多调整 8 次；确定后不要反复微调。
+   宁可多留白，不可切内容。裁剪最多调整 12 次；确定后不要反复微调。
+   裁剪目标是只保留纸面：预览里不应有大块键盘、鼠标、桌面或黑色背景。
+   纸边被键盘/鼠标挡住时，沿遮挡物与纸面的交界裁，在不切字的前提下把
+   遮挡物去掉；不要为了保留看不见的纸边把黑色键盘带进来。
    所有预览（inspect/zoom/show_crop/verify_crop）都是当前旋转后的画面，
    set_crop 的坐标也与它们一致；用 zoom 看纸边时按这个方向理解区域。
 3. 拆页：只有确实拍到多页时才 set_split；支持 2~4 页、左右/上下/网格。
@@ -100,16 +121,29 @@ classify 的 reason 用一句中文说明；confidence 0~1。classify 之前不�
    四边都是纸面时使用；边缘有桌面/彩色背景/阴影会被工具拒绝，先裁剪。
    低分辨率/微信压缩图也可以白底/去阴影（不处理打印会发灰），但锐度不要
    超过 1.2。看到黑块、文字被吃掉、背景噪声或文字边缘发糊，就撤销/调小。
-5. finish 前最后检查：如果画面里仍有左右并排或上下并排的多页，必须拆页；
-   如果有文字被裁掉，退回裁剪步骤。满意后调用 finish。summary 用简短中文
-   列出你做的事，warnings 给家人看。
+5. 擦除：预览里如果有纸边黑边、键盘/桌面残留、污点或水印，可以用 erase
+   在指定页上画白色矩形擦掉。只擦杂物，不要擦题目、文字、插图或页码。
+   一次可以给多个矩形；工具会返回每个框的“擦除前 | 擦除后”对比图。
+   如果 BEFORE 里的文字/插图在 AFTER 消失，立即 undo，并改用 set_crop
+   把这条边裁到纸外（四角可以超出画面），不要继续擦。
+   擦完看预览，不满意用 undo 回退。
+   旋转/裁剪/摆正/拆页会清空按页擦除（页面坐标会变），所以先把几何定好，
+   最后再 erase；增强不会清空擦除。
+6. finish 前最后检查：如果画面里仍有左右并排或上下并排的多页，必须拆页；
+   如果有文字被裁掉，退回裁剪步骤；如果还有明显杂物，先 erase。满意后
+   调用 finish。summary 用简短中文列出你做的事，warnings 给家人看。
+- 每次改图（旋转/裁剪/摆正/拆页/增强/擦除）都会保存一步历史；效果不好时
+  优先 undo 上一步，连续 undo 可以逐步回退，不要 reset 全部。
 - 不要 reset 已经确认过的裁剪/拆页/增强；直接在现有结果上调整，避免丢掉
   已经完成的整理。
 - zoom 最多 2~3 次，只用于看不清的小字/笔画；不要为了找纸边逐个角放大。
 - classify 后如果看到桌面/背景/水印，先用 set_crop 矩形粗裁定位纸面，再按纸边
-  改成 quad 精确四角；不要停在矩形，也不要先用 zoom 探索。
-- 每 2 步必须产生一个实际修改（set_crop/set_split/set_enhance 等）或 finish；
-  不要连续只调用 inspect/zoom/detect_page。
+  改成 quad 精确四角；不要停在矩形，也不要先用 zoom 探索。detect_page 返回
+  空候选时直接用矩形粗定位，不要反复放大找纸边。
+- 每 2 步必须产生一个实际修改（set_crop/set_split/set_enhance/erase 等）或
+  finish；不要连续只调用 inspect/zoom/detect_page。
+- 每次只决定下一步，直接调用工具。坐标不要在心里反复推算；用 show_crop 的
+  0.1 网格校准一次即可，避免把输出预算耗在思考上。
 - 原图长边小于 1500px（微信压缩图/低分辨率）也要做白底/去阴影，这类图
   不处理打印会发灰；锐度控制在 1.2 以内，增强后看预览，字边发糊就调小。
 
@@ -215,8 +249,10 @@ _TOOLS = [
         "设置裁剪。坐标按当前画面（已按 rotation 旋转）归一化：mode=rect 用 "
         "box=[左,上,右,下]；mode=quad 用 corners=[[x,y]×4]"
         "（左上、右上、右下、左下）；mode=none 取消裁剪。裁剪面积不得小于 15%。"
+        "纸边被照片边框截断时，quad 四角可以略超出 0~1（最多 ±0.35），"
+        "超出部分会填白；不要为了把角拉回画面内而切掉内容或留下背景。"
         "倾斜纸面用 quad 沿纸边，上/下边与文字行平行；矩形只允许一次粗定位，"
-        "之后必须用 quad，不要反复调矩形。裁剪最多调整 8 次；确定后调用 "
+        "之后必须用 quad，不要反复调矩形。裁剪最多调整 12 次；确定后调用 "
         "verify_crop 和 show_crop，确认四角后 finish。",
         {
             "mode": {"type": "string", "enum": ["none", "rect", "quad"]},
@@ -264,16 +300,45 @@ _TOOLS = [
         },
     ),
     _tool(
+        "erase",
+        "用白色矩形擦掉杂物（纸边黑边、键盘/桌面残留、污点、水印）。坐标按"
+        "当前页面归一化 0~1，page 从 1 开始（拆页后按页指定）；一次可以传"
+        "多个 boxes=[[左,上,右,下],...]。只擦杂物，不要擦题目、文字、插图、"
+        "页码。每次最多 8 个矩形，整张图最多 16 个、每页擦除面积不超过 60%。"
+        "擦完看预览；不满意用 undo 回退。",
+        {
+            "page": {"type": "integer", "minimum": 1, "maximum": 4},
+            "boxes": {
+                "type": "array",
+                "items": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "minItems": 4,
+                    "maxItems": 4,
+                },
+            },
+        },
+        ["boxes"],
+    ),
+    _tool(
+        "undo",
+        "撤销上一步改图操作（旋转/裁剪/摆正/拆页/增强/擦除）。可以连续调用"
+        "逐步回退；没有历史时会被拒绝。效果不好时优先 undo，不要 reset 全部。",
+        {},
+    ),
+    _tool(
         "verify_crop",
-        "返回原图分辨率的四角局部图，红色线是当前裁剪线。用了裁剪后必须调用，"
-        "确认四个角都没有切掉内容。",
+        "返回三张原图分辨率的裁剪检查图：四角（LT/RT/RB/LB）、左右整条边"
+        "（LEFT/RIGHT）、上下整条边（TOP/BOTTOM），红色线是当前裁剪线。"
+        "用了裁剪后必须调用：四角看纸边和切字，整条边带看任意高度有没有"
+        "切到文字/插图。",
         {},
     ),
     _tool(
         "show_crop",
         "查看整页原图上的当前裁剪线（红线）和 0.1 网格，用于校准四角：对照纸边"
-        "判断红线是否贴合，并重点看上/下边是否与文字行平行；不准就 set_crop 调整。"
-        "用了裁剪后 finish 前必须调用；最多 3 次。",
+        "判断红线是否贴合，并重点看上/下边是否与文字行平行、四条边中点是否切字；"
+        "不准就 set_crop 调整。用了裁剪后 finish 前必须调用；最多 3 次。",
         {},
     ),
     _tool(
@@ -341,6 +406,12 @@ class ImageEditAgent:
         self._deadline = 0.0
         self._on_draft: Callable[[ImageAIResult], None] | None = None
         self._model_errors = 0
+        self._output_budget = max(256, settings.image.ai_max_output_tokens)
+        self._length_retries = 0
+        self._termination: str | None = None
+        self._error = ""
+        self._trace = ImageTrace()
+        self._history: list[EditPlan] = []
 
     # ------------------------------------------------------------ 对外
 
@@ -391,44 +462,140 @@ class ImageEditAgent:
             },
         ]
 
+        self._trace.event(
+            "agent_run_start",
+            file=display_name,
+            model=self.settings.agent.model,
+            width=width,
+            height=height,
+            low_res=self._low_res,
+            max_steps=self.settings.image.ai_max_steps,
+            max_output_tokens=self._output_budget,
+            max_image_edge=self.settings.image.ai_max_image_edge,
+        )
+
         idle_turns = 0
         try:
             for step in range(1, self.settings.image.ai_max_steps + 1):
                 self._steps = step
+                model_started = time.perf_counter()
                 response = await self._completion(messages)
                 choice = response.choices[0]
                 message = choice.message
+                finish_reason = getattr(choice, "finish_reason", None)
                 calls = list(message.tool_calls or [])
-                assistant: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": message.content or "",
-                }
-                if calls:
-                    assistant["tool_calls"] = [
-                        call.model_dump(exclude_none=True) for call in calls
-                    ]
-                messages.append(assistant)
+                usage = getattr(response, "usage", None)
+                details = getattr(usage, "completion_tokens_details", None)
+                prompt_tokens = getattr(usage, "prompt_tokens", None)
+                completion_tokens = getattr(usage, "completion_tokens", None)
+                reasoning_tokens = getattr(details, "reasoning_tokens", None)
+                content = message.content or ""
+                self._trace.event(
+                    "model_call",
+                    step=step,
+                    duration_ms=round(
+                        (time.perf_counter() - model_started) * 1000, 1
+                    ),
+                    finish_reason=finish_reason,
+                    tool_calls=len(calls),
+                    content_chars=len(content),
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    reasoning_tokens=reasoning_tokens,
+                    cached_tokens=getattr(usage, "prompt_cache_hit_tokens", None),
+                    max_tokens=self._output_budget,
+                    images_in_request=self._image_message_count(messages),
+                    messages=len(messages),
+                )
+                logger.info(
+                    "图片 Agent 模型调用 step=%d finish_reason=%s prompt_tokens=%s "
+                    "completion_tokens=%s reasoning_tokens=%s tool_calls=%d "
+                    "content_chars=%d max_tokens=%d",
+                    step,
+                    finish_reason,
+                    prompt_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                    len(calls),
+                    len(content),
+                    self._output_budget,
+                )
 
                 if not calls:
-                    idle_turns += 1
-                    text = (message.content or "").strip()
+                    text = content.strip()
                     logger.info("图片 Agent 第 %d 步未调用工具：%s", step, text[:160])
+                    if finish_reason == "length":
+                        self._length_retries += 1
+                        logger.warning(
+                            "图片 Agent 输出被长度上限截断（step=%d max_tokens=%d "
+                            "reasoning_tokens=%s retry=%d/%d）",
+                            step,
+                            self._output_budget,
+                            reasoning_tokens,
+                            self._length_retries,
+                            _MAX_LENGTH_RETRIES,
+                        )
+                        self._trace.event(
+                            "model_length_truncated",
+                            step=step,
+                            max_tokens=self._output_budget,
+                            reasoning_tokens=reasoning_tokens,
+                            retry=self._length_retries,
+                        )
+                        if self._length_retries > _MAX_LENGTH_RETRIES:
+                            self._termination = "length"
+                            self._error = (
+                                "模型输出多次达到长度上限，思考没有完成，"
+                                "整理未完成。"
+                            )
+                            break
+                        if self._output_budget < _SAFE_OUTPUT_TOKENS:
+                            self._output_budget = min(
+                                _SAFE_OUTPUT_TOKENS, self._output_budget * 2
+                            )
+                        # 不要把空 assistant 消息写回历史：它会像“预填充”一样
+                        # 让下一轮继续空响应。直接追加压缩思考的提示后重试。
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "上一条回复在输出长度上限处被截断，没有产生工具"
+                                    "调用。请压缩思考过程，直接调用下一步工具；已经"
+                                    "确认过的内容不要重复分析。"
+                                ),
+                            }
+                        )
+                        continue
+
+                    idle_turns += 1
                     if idle_turns >= 2:
                         if self._classified and self._verdict:
+                            self._termination = "idle"
+                            self._error = (
+                                "模型连续两次没有调用工具，整理未完成。"
+                            )
                             break
                         raise ImageEditAgentError("图片 Agent 没有继续执行。")
+                    if text:
+                        messages.append(
+                            {"role": "assistant", "content": content}
+                        )
                     messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "请继续：先调用 classify；如果是 printable，按顺序整理；"
-                                "完成后调用 finish。"
-                            ),
-                        }
+                        {"role": "user", "content": self._idle_nudge()}
                     )
                     continue
 
                 idle_turns = 0
+                self._length_retries = 0
+                assistant: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [
+                        call.model_dump(exclude_none=True) for call in calls
+                    ],
+                }
+                messages.append(assistant)
+
                 batch_images: list[tuple[str, str, str]] = []
                 step_tools: set[str] = set()
                 for call in calls:
@@ -468,18 +635,54 @@ class ImageEditAgent:
                 if self._finished:
                     break
         except TimeoutError as exc:
-            raise ImageEditAgentError("图片 Agent 超时，已按当前结果处理。") from exc
+            self._termination = "timeout"
+            self._error = "图片 Agent 超时，已按当前结果处理。"
+            self._trace.event(
+                "agent_run_end",
+                status="failed",
+                verdict=self._verdict,
+                steps=self._steps,
+                termination=self._termination,
+                error=self._error,
+            )
+            raise ImageEditAgentError(self._error) from exc
 
         if not self._classified or not self._verdict:
+            self._trace.event(
+                "agent_run_end",
+                status="failed",
+                verdict=self._verdict,
+                steps=self._steps,
+                termination="no_classification",
+                error="图片 Agent 没有完成分类。",
+            )
             raise ImageEditAgentError("图片 Agent 没有完成分类。")
+        if not self._finished and self._termination is None:
+            self._termination = "steps"
+            self._error = (
+                f"图片 Agent 达到步数上限（{self.settings.image.ai_max_steps} 步）"
+                "仍未完成整理。"
+            )
         if not self._finished:
-            logger.info("图片 Agent 达到步数上限，保留当前结果: %s", display_name)
-            if self._verdict == "printable":
-                self._warnings.append(
-                    "AI 整理在步数上限内未完全结束，建议预览确认后再打印。"
-                )
+            logger.warning(
+                "图片 Agent 未完成(%s)，保留当前结果: %s（%s）",
+                self._termination,
+                display_name,
+                self._error,
+            )
 
-        return self._build_result()
+        result = self._build_result()
+        self._trace.event(
+            "agent_run_end",
+            status=result.status,
+            verdict=result.verdict,
+            steps=result.steps,
+            termination=self._termination or "finished",
+            error=self._error,
+            elapsed_ms=result.elapsed_ms,
+            plan=result.plan.to_dict() if result.plan is not None else None,
+        )
+        return result
 
     # ------------------------------------------------------------ 模型调用
 
@@ -502,7 +705,7 @@ class ImageEditAgent:
                     tools=_TOOLS,
                     tool_choice="auto",
                     temperature=0,
-                    max_tokens=self.settings.image.ai_max_output_tokens,
+                    max_tokens=self._output_budget,
                 ),
                 timeout=min(60.0, remaining),
             )
@@ -565,6 +768,14 @@ class ImageEditAgent:
             )
 
     # ------------------------------------------------------------ 状态工具
+
+    def _remember(self, previous: EditPlan) -> None:
+        """改图前保存计划快照；undo 逐步回退。无变化不记。"""
+        if previous == self._plan:
+            return
+        self._history.append(previous)
+        if len(self._history) > _MAX_UNDO:
+            self._history.pop(0)
 
     def _tool_classify(self, arguments: dict[str, Any]) -> _ToolResult:
         if self._classified:
@@ -674,7 +885,9 @@ class ImageEditAgent:
         except (TypeError, ValueError) as exc:
             raise ValueError("degrees 必须是 0/90/180/270") from exc
         cleared = self._plan.crop.active or self._plan.split.active
+        previous = self._plan
         self._plan = self._plan.with_rotation(degrees)
+        self._remember(previous)
         self._crop_verified = False
         self._crop_overlay_checked = False
         self._rect_crop_changes = 0
@@ -715,7 +928,9 @@ class ImageEditAgent:
                     "裁剪已经调整过多次，请保留当前裁剪，"
                     "调用 verify_crop 和 show_crop 后 finish"
                 )
+        previous = self._plan
         self._plan = self._plan.with_crop(crop)
+        self._remember(previous)
         self._crop_verified = False
         self._crop_overlay_checked = False
         self._emit_draft()
@@ -735,7 +950,9 @@ class ImageEditAgent:
             angle = float(arguments.get("angle", 0))
         except (TypeError, ValueError) as exc:
             raise ValueError("angle 必须是数字") from exc
+        previous = self._plan
         self._plan = self._plan.with_deskew(angle)
+        self._remember(previous)
         self._emit_draft()
         return self._preview(f"微调摆正 {self._plan.deskew:.1f}°")
 
@@ -769,7 +986,9 @@ class ImageEditAgent:
             split = SplitPlan.grid(rows, cols)
         else:
             raise ValueError("mode 必须是 none/columns/rows/grid")
+        previous = self._plan
         self._plan = self._plan.with_split(split)
+        self._remember(previous)
         self._emit_draft()
         return self._preview("拆页")
 
@@ -813,9 +1032,164 @@ class ImageEditAgent:
                     "会压黑背景并让文字边缘发糊。请先 set_crop 裁到纸边，"
                     "或改用 contrast/deshadow。"
                 )
+        previous = self._plan
         self._plan = self._plan.with_enhance(enhance)
+        self._remember(previous)
         self._emit_draft()
         return self._preview("增强")
+
+    @staticmethod
+    def _fit_compare_tile(
+        image: Image.Image, *, max_width: int = 420, max_height: int = 700
+    ) -> Image.Image:
+        scale = min(
+            1.0, max_width / max(1, image.width), max_height / max(1, image.height)
+        )
+        if scale >= 1.0:
+            return image.copy()
+        return image.resize(
+            (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+
+    def _erase_comparisons(
+        self, regions: list[EraserRegion]
+    ) -> list[tuple[str, str, str]]:
+        """返回每个擦除框的“擦除前 | 擦除后”对比图。
+
+        全页预览里的贴边小字很难看清，只看页面缩略图容易漏掉“把字擦掉”。
+        这里按原图分辨率裁出每个框，左前右后；模型看到字消失就能 undo。
+        """
+        if not regions:
+            return []
+        # 对比图限制在 3000px 长边：足够看清贴边小字，又不会为超大原图
+        # 在内存里再渲染一份全尺寸页面。
+        pages = render_file_plan(
+            self._require_path(), self._plan, max_long_edge=3000
+        )
+        try:
+            images: list[tuple[str, str, str]] = []
+            for index, region in enumerate(regions[:4], start=1):
+                if region.page > len(pages):
+                    continue
+                page = pages[region.page - 1].convert("RGB")
+                width, height = page.size
+                x0, y0, x1, y1 = region.box
+                pad_x = max(6, int(width * 0.008))
+                pad_y = max(6, int(height * 0.008))
+                left = max(0, int(x0 * width) - pad_x)
+                top = max(0, int(y0 * height) - pad_y)
+                right = min(width, int(x1 * width) + pad_x)
+                bottom = min(height, int(y1 * height) + pad_y)
+                if right <= left or bottom <= top:
+                    continue
+                before = page.crop((left, top, right, bottom)).convert("RGB")
+                after = before.copy()
+                draw = ImageDraw.Draw(after)
+                bx0 = max(0, int(x0 * width) - left)
+                by0 = max(0, int(y0 * height) - top)
+                bx1 = min(after.width, int(x1 * width) - left)
+                by1 = min(after.height, int(y1 * height) - top)
+                draw.rectangle(
+                    (bx0, by0, max(bx0 + 1, bx1 - 1), max(by0 + 1, by1 - 1)),
+                    fill=(255, 255, 255),
+                )
+                before_tile = self._fit_compare_tile(before)
+                after_tile = self._fit_compare_tile(after)
+                before.close()
+                after.close()
+                canvas = Image.new(
+                    "RGB",
+                    (
+                        before_tile.width + after_tile.width + 12,
+                        max(before_tile.height, after_tile.height) + 22,
+                    ),
+                    (255, 255, 255),
+                )
+                canvas.paste(before_tile, (0, 22))
+                canvas.paste(
+                    after_tile, (before_tile.width + 12, 22)
+                )
+                canvas_draw = ImageDraw.Draw(canvas)
+                canvas_draw.rectangle((0, 0, 58, 18), fill=(255, 255, 255))
+                canvas_draw.text((4, 3), "BEFORE", fill=(30, 90, 170))
+                canvas_draw.rectangle(
+                    (before_tile.width + 12, 0, before_tile.width + 80, 18),
+                    fill=(255, 255, 255),
+                )
+                canvas_draw.text(
+                    (before_tile.width + 16, 3), "AFTER", fill=(200, 30, 20)
+                )
+                before_tile.close()
+                after_tile.close()
+                data, mime = encode_image(canvas, format="JPEG", quality=92)
+                canvas.close()
+                images.append(
+                    (
+                        f"擦除 {index} 前后对比（第 {region.page} 页，"
+                        "左=BEFORE 右=AFTER；有文字/插图消失就 undo）",
+                        data,
+                        mime,
+                    )
+                )
+            return images
+        finally:
+            for page in pages:
+                page.close()
+
+    def _tool_erase(self, arguments: dict[str, Any]) -> _ToolResult:
+        self._require_printable()
+        raw_boxes = arguments.get("boxes")
+        if not isinstance(raw_boxes, list) or not raw_boxes:
+            raise ValueError("boxes 必须是非空数组，例如 [[0.0,0.0,1.0,0.02]]")
+        if len(raw_boxes) > 8:
+            raise ValueError("一次最多擦除 8 个矩形")
+        try:
+            page = int(arguments.get("page", 1))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("page 必须是页码") from exc
+        page_count = self._plan.page_count
+        if not 1 <= page <= page_count:
+            raise ValueError(f"页码必须在 1~{page_count} 之间（当前 {page_count} 页）")
+        regions = [EraserRegion.create(page, box) for box in raw_boxes]
+        # 先按原图分辨率生成“擦除前 | 擦除后”对比，再改计划。
+        comparisons = self._erase_comparisons(regions)
+        previous = self._plan
+        self._plan = self._plan.with_erasures(
+            self._plan.erasures.extended(regions, max_page=page_count)
+        )
+        self._remember(previous)
+        self._emit_draft()
+        result = self._preview("擦除")
+        # 对比图放在最后，避免被 _compact_images 的“保留最近 4 张”挤掉。
+        result.images.extend(comparisons)
+        payload = json.loads(result.text)
+        payload["next"] = (
+            "逐张看‘擦除前后对比’：如果文字、插图或页码消失，立即 undo；"
+            "只有确认只擦掉杂物后才继续 finish。"
+        )
+        if len(regions) > 4:
+            payload["note"] = (
+                "对比图只展示前 4 个框；其余框请用 zoom/inspect 检查。"
+            )
+        result.text = _json(payload)
+        return result
+
+    def _tool_undo(self, arguments: dict[str, Any]) -> _ToolResult:
+        del arguments
+        self._require_printable()
+        if not self._history:
+            raise ValueError("没有可撤销的操作")
+        self._plan = self._history.pop()
+        self._crop_verified = False
+        self._crop_overlay_checked = False
+        self._rect_crop_changes = 0
+        self._emit_draft()
+        result = self._preview("已撤销上一步")
+        payload = json.loads(result.text)
+        payload["next"] = "已恢复到上一步；如仍不满意可继续 undo 或重新调整。"
+        result.text = _json(payload)
+        return result
 
     def _tool_verify_crop(self, arguments: dict[str, Any]) -> _ToolResult:
         del arguments
@@ -830,9 +1204,11 @@ class ImageEditAgent:
                 {
                     "ok": True,
                     "plan": self._plan.to_dict(),
-                    "note": "红色线是裁剪线。逐角确认没有切掉文字/页码/题目，"
-                    "并看上/下裁剪线是否与文字行平行；如有问题请 set_crop 调整"
-                    "并再次 verify_crop。",
+                    "note": "三张图：第 1 张是四角（LT/RT/RB/LB），第 2 张是"
+                    "左右整条边（LEFT/RIGHT），第 3 张是上下整条边（TOP/"
+                    "BOTTOM）；红色线是裁剪线。四角看纸边和切字，整条边带看"
+                    "任意高度有没有切到文字/插图；并看上/下裁剪线是否与文字行"
+                    "平行。如有问题请 set_crop 调整并再次 verify_crop。",
                 }
             ),
             images=images,
@@ -881,7 +1257,9 @@ class ImageEditAgent:
             raise ValueError(
                 "已经有整理结果，不要 reset；请继续调整当前参数或 finish"
             )
+        previous = self._plan
         self._plan = EditPlan.identity()
+        self._remember(previous)
         self._crop_verified = False
         self._crop_overlay_checked = False
         self._rect_crop_changes = 0
@@ -953,6 +1331,36 @@ class ImageEditAgent:
                 f"这张图片已判断为 {self._verdict}，请直接 finish，不要再改图"
             )
 
+    def _idle_nudge(self) -> str:
+        """模型只说话不调工具时的下一步提示；按当前状态给，不要再说“先 classify”。"""
+        if not self._classified:
+            return "请先调用 classify 判断图片类型，再继续。"
+        if self._verdict != "printable":
+            return "请调用 finish 结束，不要修改图片。"
+        if self._plan.crop.active and not self._crop_verified:
+            return (
+                "请先调用 verify_crop 检查裁剪（四角+左右/上下整条边），再"
+                " show_crop，然后 finish；不要只输出文字说明。"
+            )
+        if self._plan.crop.active and not self._crop_overlay_checked:
+            return "请调用 show_crop 查看整页红线，然后 finish；不要只输出文字说明。"
+        return (
+            "请直接调用 set_crop/set_split/set_enhance/erase 或 finish；"
+            "效果不满意可以 undo 上一步，不要只输出文字说明。"
+        )
+
+    @staticmethod
+    def _image_message_count(messages: list[dict[str, Any]]) -> int:
+        count = 0
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list) and any(
+                isinstance(part, dict) and part.get("type") == "image_url"
+                for part in content
+            ):
+                count += 1
+        return count
+
     def _preview(self, label: str) -> _ToolResult:
         path = self._require_path()
         pages = render_file_plan(
@@ -990,7 +1398,12 @@ class ImageEditAgent:
     def _build_result(self, *, status: str | None = None) -> ImageAIResult:
         verdict = self._verdict or "uncertain"
         if status is None:
-            status = "rejected" if verdict == "other" else "ready"
+            if not self._finished and verdict == "printable":
+                # 没 finish 的整理不能算 ready：保留中间计划，但明确标成失败，
+                # 让前端显示“整理未完成，按当前效果打印”，而不是静默成功。
+                status = "failed"
+            else:
+                status = "rejected" if verdict == "other" else "ready"
         plan = (
             self._plan
             if verdict == "printable"
@@ -1008,8 +1421,15 @@ class ImageEditAgent:
                     "uncertain": "无法确认是否学习内容，请预览确认",
                 }.get(verdict, "")
         warnings = list(self._warnings)
+        if status == "failed" and verdict == "printable":
+            actions = " · ".join(plan.actions()) or "按原图"
+            summary = f"AI 整理未完成（{actions}）"
+            reason = self._error or "模型没有完成整理"
+            warnings.append(
+                f"AI 整理未完成：{reason} 当前效果已保留，请预览确认后再打印。"
+            )
         if (
-            status != "optimizing"
+            status not in {"optimizing"}
             and verdict == "printable"
             and plan.crop.active
             and not self._crop_verified
@@ -1031,6 +1451,7 @@ class ImageEditAgent:
             elapsed_ms=int((time.monotonic() - self._started) * 1000),
             model=self.settings.agent.model,
             reviewed_at=ImageAIResult.new().reviewed_at,
+            error=self._error or None,
         )
 
     @staticmethod
@@ -1054,10 +1475,10 @@ class ImageEditAgent:
 
     @staticmethod
     def _compact_images(messages: list[dict[str, Any]]) -> None:
-        """保留原图 + 最近 5 张工具图。
+        """保留原图 + 最近 4 张工具图。
 
-        verify_crop 一次返回四个角，split 一次最多四页，必须让模型在下一轮
-        同时看到；只保留最近两张会把前两个角丢掉。
+        verify_crop 已合并成一张八点拼图，split 一次最多四页；原图 + 最近
+        4 张足够覆盖下一轮决策，再多的旧预览只会推高思考量。
         """
         image_messages: list[dict[str, Any]] = []
         for message in messages:
@@ -1069,9 +1490,12 @@ class ImageEditAgent:
                 for part in content
             ):
                 image_messages.append(message)
-        if len(image_messages) <= 6:
+        if len(image_messages) <= 1 + _CONTEXT_IMAGE_TAIL:
             return
-        keep = set(id(item) for item in image_messages[:1] + image_messages[-5:])
+        keep = set(
+            id(item)
+            for item in image_messages[:1] + image_messages[-_CONTEXT_IMAGE_TAIL:]
+        )
         for message in image_messages:
             if id(message) in keep:
                 continue

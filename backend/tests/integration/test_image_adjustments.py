@@ -152,6 +152,30 @@ def test_image_adjustment_validation_and_non_image(settings, tmp_path) -> None:
         assert not_image.status_code == 422
 
 
+def test_manual_corners_may_extend_outside_photo(settings, tmp_path) -> None:
+    source = _spread(tmp_path / "spread.jpg")
+
+    with TestClient(create_app(settings)) as client:
+        runtime = client.app.state.runtime
+        record = runtime.ingest_service.ingest(source).record
+        corners = [
+            [-0.03, -0.02],
+            [1.03, -0.01],
+            [1.02, 1.03],
+            [-0.01, 1.02],
+        ]
+        response = client.patch(
+            f"/api/files/{record.id}/image-adjustment",
+            json={"crop": "auto", "corners": corners},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["corners"] == corners
+
+        preview = client.get(f"/api/files/{record.id}/pages/1")
+        assert preview.status_code == 200
+        assert preview.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def test_print_uses_agent_plan(settings, tmp_path) -> None:
     source = _spread(tmp_path / "spread.jpg")
 

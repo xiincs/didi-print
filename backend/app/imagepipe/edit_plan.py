@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from app.imagepipe.adjust import ImageAdjustment, normalize_corners
 
-RENDER_VERSION = 8
+RENDER_VERSION = 9
 
 PLAN_VERSION = 1
 AI_VERSION = 1
@@ -347,6 +347,114 @@ class EnhancePlan:
         return result
 
 
+MAX_ERASE_REGIONS = 16
+MAX_ERASE_AREA = 0.6
+
+
+def _normalize_erase_box(value: Any) -> tuple[float, float, float, float] | None:
+    """擦除框允许很薄的黑边：最小边长 0.1%，最大面积 50%。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+    x0, x1 = sorted((_clamp(x0, 0.0, 1.0), _clamp(x1, 0.0, 1.0)))
+    y0, y1 = sorted((_clamp(y0, 0.0, 1.0), _clamp(y1, 0.0, 1.0)))
+    if x1 - x0 < 0.001 or y1 - y0 < 0.001:
+        return None
+    if box_area((x0, y0, x1, y1)) > 0.5:
+        return None
+    return x0, y0, x1, y1
+
+
+@dataclass(frozen=True)
+class EraserRegion:
+    """一个白色矩形擦除区域；坐标相对最终页面（拆页后的第 page 页）。"""
+
+    page: int = 1
+    box: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+
+    @classmethod
+    def create(cls, page: int, box: Any) -> EraserRegion:
+        normalized = _normalize_erase_box(box)
+        if normalized is None:
+            raise ValueError(
+                "擦除框必须是 0~1 的 [左,上,右,下]，有实际面积且不超过页面 50%"
+            )
+        page = int(page)
+        if not 1 <= page <= MAX_SPLIT_PAGES:
+            raise ValueError(f"擦除页码必须在 1~{MAX_SPLIT_PAGES} 之间")
+        return cls(page=page, box=normalized)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"page": self.page, "box": list(self.box)}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> EraserRegion | None:
+        if not isinstance(data, dict):
+            return None
+        try:
+            return cls.create(int(data.get("page", 1)), data.get("box"))
+        except (TypeError, ValueError):
+            return None
+
+
+@dataclass(frozen=True)
+class ErasePlan:
+    """按页记录的白底矩形擦除；用于去掉纸边黑边、键盘残留、污点等。"""
+
+    regions: tuple[EraserRegion, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        return bool(self.regions)
+
+    @property
+    def total_area(self) -> float:
+        return sum(box_area(region.box) for region in self.regions)
+
+    def for_page(self, page: int) -> list[EraserRegion]:
+        return [region for region in self.regions if region.page == page]
+
+    def extended(
+        self, regions: list[EraserRegion], *, max_page: int
+    ) -> ErasePlan:
+        merged = self.regions + tuple(regions)
+        if len(merged) > MAX_ERASE_REGIONS:
+            raise ValueError(f"擦除区域最多 {MAX_ERASE_REGIONS} 个")
+        if any(region.page > max_page for region in merged):
+            raise ValueError(f"擦除页码不能超过当前页数 {max_page}")
+        areas: dict[int, float] = {}
+        for region in merged:
+            areas[region.page] = areas.get(region.page, 0.0) + box_area(region.box)
+        if any(area > MAX_ERASE_AREA for area in areas.values()):
+            raise ValueError(
+                f"每页擦除面积不能超过 {int(MAX_ERASE_AREA * 100)}%"
+            )
+        return ErasePlan(regions=merged)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"regions": [region.to_dict() for region in self.regions]}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> ErasePlan:
+        if not isinstance(data, dict):
+            return cls()
+        raw = data.get("regions")
+        if not isinstance(raw, list):
+            return cls()
+        regions: list[EraserRegion] = []
+        for item in raw[:MAX_ERASE_REGIONS]:
+            region = EraserRegion.from_dict(item)
+            if region is not None:
+                regions.append(region)
+        return cls(regions=tuple(regions))
+
+    def actions(self) -> list[str]:
+        return [f"擦除 {len(self.regions)} 处"] if self.regions else []
+
+
 @dataclass(frozen=True)
 class EditPlan:
     version: int = PLAN_VERSION
@@ -355,6 +463,7 @@ class EditPlan:
     deskew: float = 0.0
     split: SplitPlan = field(default_factory=SplitPlan)
     enhance: EnhancePlan = field(default_factory=EnhancePlan)
+    erasures: ErasePlan = field(default_factory=ErasePlan)
 
     @classmethod
     def identity(cls) -> EditPlan:
@@ -372,6 +481,7 @@ class EditPlan:
             and abs(self.deskew) < 0.01
             and not self.split.active
             and not self.enhance.active
+            and not self.erasures.active
         )
 
     def actions(self) -> list[str]:
@@ -385,6 +495,7 @@ class EditPlan:
         if self.split.describe():
             result.append(self.split.describe() or "")
         result.extend(self.enhance.actions())
+        result.extend(self.erasures.actions())
         return [item for item in result if item]
 
     def to_dict(self) -> dict[str, Any]:
@@ -395,6 +506,7 @@ class EditPlan:
             "deskew": round(self.deskew, 2),
             "split": self.split.to_dict(),
             "enhance": self.enhance.to_dict(),
+            "erasures": self.erasures.to_dict(),
         }
 
     @classmethod
@@ -410,6 +522,7 @@ class EditPlan:
             deskew=_clamp(_number(data.get("deskew"), 0.0), -15.0, 15.0),
             split=SplitPlan.from_dict(data.get("split")),
             enhance=EnhancePlan.from_dict(data.get("enhance")),
+            erasures=ErasePlan.from_dict(data.get("erasures")),
         )
 
     def with_rotation(self, degrees: int) -> EditPlan:
@@ -417,28 +530,43 @@ class EditPlan:
             raise ValueError("旋转角度只能是 0/90/180/270")
         if degrees == self.rotation:
             return self
-        # 旋转后裁剪坐标和拆页方向都会变化，清掉让 Agent 重新确认。
+        # 旋转后裁剪坐标、拆页方向和按页擦除坐标都会变化，清掉让 Agent 重新确认。
         return replace(
             self,
             rotation=degrees,
             crop=CropPlan(),
             deskew=0.0,
             split=SplitPlan(),
+            erasures=ErasePlan(),
         )
 
     def with_crop(self, crop: CropPlan) -> EditPlan:
         # 保留拆页：裁剪微调后分割比例通常仍成立，Agent 会看到拆页预览并自行纠正；
         # 直接清掉会让模型在步数预算内反复重拆。旋转仍会清空拆页。
-        return replace(self, crop=crop)
+        # 擦除坐标相对最终页面，裁剪一变就失效，必须清掉，避免擦到文字。
+        if crop == self.crop:
+            return self
+        return replace(self, crop=crop, erasures=ErasePlan())
 
     def with_split(self, split: SplitPlan) -> EditPlan:
-        return replace(self, split=split)
+        # 拆页改变每页坐标，按页擦除随之失效。
+        if split == self.split:
+            return self
+        return replace(self, split=split, erasures=ErasePlan())
 
     def with_deskew(self, angle: float) -> EditPlan:
-        return replace(self, deskew=_clamp(float(angle), -15.0, 15.0))
+        # 摆正会平移/旋转页面内容，旧的擦除框不再对齐。
+        value = _clamp(float(angle), -15.0, 15.0)
+        if abs(value - self.deskew) < 1e-9:
+            return self
+        return replace(self, deskew=value, erasures=ErasePlan())
 
     def with_enhance(self, enhance: EnhancePlan) -> EditPlan:
+        # 增强不改变页内几何，擦除框继续有效；擦除在增强之后执行。
         return replace(self, enhance=enhance)
+
+    def with_erasures(self, erasures: ErasePlan) -> EditPlan:
+        return replace(self, erasures=erasures)
 
 
 @dataclass
@@ -665,17 +793,18 @@ def resolve_effective_plan(
     manual_corners = None if adjustment.crop == "none" else adjustment.corners
     if manual_corners:
         # 手动四角走原图坐标，渲染器会先裁再旋转；这里不再叠加 Agent 裁剪。
-        plan = replace(plan, crop=CropPlan())
+        # 页面几何已变，按页擦除坐标失效，清掉避免擦到文字。
+        plan = replace(plan, crop=CropPlan(), erasures=ErasePlan())
 
     if adjustment.rotation and adjustment.rotation != plan.rotation:
         # 手动旋转会改变裁剪/拆页的坐标，清掉让用户重新确认，避免错裁。
         plan = plan.with_rotation(int(adjustment.rotation))
     if adjustment.crop == "none":
-        plan = replace(plan, crop=CropPlan())
+        plan = replace(plan, crop=CropPlan(), erasures=ErasePlan())
     if adjustment.split == "never":
-        plan = replace(plan, split=SplitPlan())
+        plan = replace(plan, split=SplitPlan(), erasures=ErasePlan())
     elif adjustment.split == "always" and plan.split.page_count < 2:
-        plan = replace(plan, split=SplitPlan.columns(2))
+        plan = replace(plan, split=SplitPlan.columns(2), erasures=ErasePlan())
 
     return EffectivePlan(
         plan=plan,

@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 
 _SKIPPED_FILE_STATUSES = {FileStatus.FAILED, FileStatus.IGNORED, FileStatus.DELETED}
 _TERMINAL_AI_STATUSES = {"ready", "rejected", "skipped"}
+# 这些是模型输出预算/空响应问题，重跑一次通常能恢复；密钥/余额错误不重试。
+_RETRYABLE_ERROR_MARKERS = (
+    "长度上限",
+    "没有调用工具",
+    "步数上限",
+    "模型调用失败",
+)
 
 
 class ImageReviewService:
@@ -222,27 +229,35 @@ class ImageReviewService:
             return
 
         self._save_result(file_id, ImageAIResult.new("reviewing"), notify=True)
-        agent = (
-            self._agent_factory()
-            if self._agent_factory is not None
-            else ImageEditAgent(self.settings, client=self._client)
-        )
         try:
-            result = await agent.review(
-                path,
-                record.display_name,
-                on_draft=lambda draft: self._save_result(
-                    file_id, draft, notify=True
-                ),
-            )
+            result = await self._review_once(path, record)
+            if self._should_retry(result):
+                logger.warning(
+                    "图片 AI 未完成，自动重试一次 %s: %s",
+                    record.display_name,
+                    result.error,
+                )
+                latest = self.files.get(file_id)
+                if latest is not None and latest.status not in _SKIPPED_FILE_STATUSES:
+                    result = await self._review_once(path, latest)
             self._save_result(file_id, result, notify=True)
-            logger.info(
-                "图片 AI 完成 %s: %s / %s / %d 步",
-                record.display_name,
-                result.verdict,
-                result.summary,
-                result.steps,
-            )
+            if result.status == "failed":
+                logger.warning(
+                    "图片 AI 未完成 %s: %s / %s / %d 步 / %s",
+                    record.display_name,
+                    result.verdict,
+                    result.summary,
+                    result.steps,
+                    result.error,
+                )
+            else:
+                logger.info(
+                    "图片 AI 完成 %s: %s / %s / %d 步",
+                    record.display_name,
+                    result.verdict,
+                    result.summary,
+                    result.steps,
+                )
         except ImageEditAgentError as exc:
             logger.warning("图片 AI 失败 %s: %s", record.display_name, exc)
             previous = self.result_for(self.files.get(file_id) or record)
@@ -264,6 +279,27 @@ class ImageReviewService:
             self._save_result(file_id, result, notify=True)
 
     # ------------------------------------------------------------ 落库
+
+    async def _review_once(self, path: Path, record: FileRecord) -> ImageAIResult:
+        agent = (
+            self._agent_factory()
+            if self._agent_factory is not None
+            else ImageEditAgent(self.settings, client=self._client)
+        )
+        return await agent.review(
+            path,
+            record.display_name,
+            on_draft=lambda draft: self._save_result(
+                record.id, draft, notify=True
+            ),
+        )
+
+    def _should_retry(self, result: ImageAIResult) -> bool:
+        if not self.settings.image.ai_retry_incomplete:
+            return False
+        if result.status != "failed" or not result.error:
+            return False
+        return any(marker in result.error for marker in _RETRYABLE_ERROR_MARKERS)
 
     def _save_failed(self, file_id: str, message: str) -> None:
         result = ImageAIResult.new("failed")

@@ -7,11 +7,14 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
+from app.imagepipe.adjust import normalize_corners
 from app.imagepipe.edit import render_file_plan, zoom_region
 from app.imagepipe.edit_plan import (
     CropPlan,
     EditPlan,
     EnhancePlan,
+    ErasePlan,
+    EraserRegion,
     ImageAIResult,
     SplitPlan,
     ai_revision,
@@ -210,6 +213,73 @@ def test_clean_and_other_force_identity_plan() -> None:
     assert other.hidden is True
     unknown = ImageAIResult(status="failed")
     assert unknown.needs_attention is True
+
+
+def test_corners_may_extend_outside_photo() -> None:
+    # 纸边被照片边框截断时，四角允许略超出 0~1；超出 35% 才拒绝。
+    corners = [[-0.05, -0.03], [1.04, 0.02], [1.03, 1.02], [-0.02, 1.05]]
+    normalized = normalize_corners(corners)
+    assert normalized == corners
+    assert normalize_corners([[-0.4, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]) is None
+
+
+def test_out_of_frame_crop_fills_white(settings, tmp_path) -> None:
+    # 画面外的部分填白，而不是把照片边缘的深色桌面 replicate 进来。
+    path = _page(tmp_path / "out-of-frame.jpg", width=400, height=560)
+    plan = EditPlan(
+        crop=CropPlan.quad(
+            [
+                [-0.05, -0.05],
+                [1.05, -0.05],
+                [1.05, 1.05],
+                [-0.05, 1.05],
+            ]
+        )
+    )
+    pages = render_file_plan(path, plan)
+    assert pages
+    image = pages[0]
+    try:
+        corner = image.getpixel((2, 2))
+        assert min(corner) >= 240
+    finally:
+        for page in pages:
+            page.close()
+
+
+def test_erasures_apply_per_page_and_clear_on_crop() -> None:
+    plan = EditPlan(
+        split=SplitPlan.columns(2),
+        erasures=ErasePlan(
+            regions=(EraserRegion.create(2, [0.0, 0.0, 0.5, 0.5]),)
+        ),
+    )
+    assert plan.erasures.active
+    assert plan.actions()[-1] == "擦除 1 处"
+    # 增强不改变页内几何，擦除保留。
+    assert plan.with_enhance(EnhancePlan(contrast=1.2)).erasures.active
+    # 裁剪/拆页/旋转会改变页面坐标，按页擦除必须清掉。
+    assert not plan.with_crop(CropPlan.rect([0.1, 0.1, 0.9, 0.9])).erasures.active
+    assert not plan.with_split(SplitPlan.columns(3)).erasures.active
+    assert not plan.with_rotation(90).erasures.active
+
+
+def test_erase_render_fills_white_on_target_page(settings, tmp_path) -> None:
+    path = _page(tmp_path / "erase.jpg", width=600, height=800)
+    plan = EditPlan(
+        split=SplitPlan.columns(2),
+        erasures=ErasePlan(
+            regions=(EraserRegion.create(2, [0.0, 0.0, 0.5, 0.5]),)
+        ),
+    )
+    pages = render_file_plan(path, plan)
+    try:
+        # 左页保持原样（深色边框），右页左上角被擦成白色。
+        assert min(pages[0].getpixel((1, 1))) < 100
+        assert min(pages[1].getpixel((1, 1))) >= 250
+    finally:
+        for page in pages:
+            page.close()
 
 
 def test_revision_changes_with_plan() -> None:

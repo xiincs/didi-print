@@ -61,11 +61,20 @@ image:
   # 不需要联网识别时改成 false，全部图片处理留在本机。
   vision_assist: true
   vision_max_edge_px: 1024
+  # DeepSeek 视觉 Agent：推理 token 也占 max_tokens，默认提高到 8192。
+  ai_review: true
+  ai_timeout_seconds: 600
+  ai_max_steps: 60
+  ai_max_output_tokens: 8192
+  ai_max_pages: 4
+  ai_max_image_edge: 2048
+  ai_retry_incomplete: true
 
 agent:
   enabled: true
   provider: deepseek
   base_url: "https://api.deepseek.com"
+  # deepseek-flash 本身支持 1M 上下文；DeepSeek API 不接受 [1m] 后缀。
   model: "deepseek-flash"
   api_key_env: "DEEPSEEK_API_KEY"
   web_search: true

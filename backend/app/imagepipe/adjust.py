@@ -38,11 +38,17 @@ def _polygon_area(points: list[list[float]]) -> float:
     return abs(total) / 2.0
 
 
+# 四角可以略微超出照片边框：纸边被画面边缘截断时，只有让透视四角落在
+# 画面外，裁剪边才能与纸边对齐。超出部分在渲染时填白。
+CORNER_MARGIN = 0.35
+
+
 def normalize_corners(value: Any) -> list[list[float]] | None:
     """校验并规范化手动四角（归一化坐标，左上/右上/右下/左下）。
 
     允许任意凸四边形，不要求矩形；自交、凹形或面积过小的一律拒绝，
-    避免透视变换把页面翻折。
+    避免透视变换把页面翻折。坐标允许超出 0~1（最多 ``CORNER_MARGIN``），
+    用于纸边被照片边框截断的情况；渲染时画面外部分填白。
     """
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         return None
@@ -54,7 +60,10 @@ def normalize_corners(value: Any) -> list[list[float]] | None:
             x, y = float(item[0]), float(item[1])
         except (TypeError, ValueError):
             return None
-        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        if not (
+            -CORNER_MARGIN <= x <= 1.0 + CORNER_MARGIN
+            and -CORNER_MARGIN <= y <= 1.0 + CORNER_MARGIN
+        ):
             return None
         points.append([x, y])
     if _polygon_area(points) < 0.005:
@@ -356,7 +365,10 @@ def _warp_page(image: Image.Image, quad: PageQuad, max_long_edge: int) -> Image.
         matrix,
         (out_width, out_height),
         flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_REPLICATE,
+        borderMode=cv2.BORDER_CONSTANT,
+        # 四角可以在照片边框外；画面外没有像素，按纸面填白，避免
+        # BORDER_REPLICATE 把照片最外侧的键盘/桌面颜色拉成一条脏边。
+        borderValue=(255, 255, 255),
     )
     return Image.fromarray(warped)
 

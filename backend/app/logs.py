@@ -76,6 +76,21 @@ def setup_logging(settings: Settings) -> None:
         trace_logger.addHandler(trace_handler)
         trace_logger._didi_trace_configured = True  # type: ignore[attr-defined]
 
+    # 图片 Agent 专用结构化 trace（JSON Lines，每张图片一个 run_id）。
+    image_trace_logger = logging.getLogger("app.imagepipe.trace")
+    if not getattr(image_trace_logger, "_didi_trace_configured", False):
+        image_trace_logger.setLevel(logging.INFO)
+        image_trace_logger.propagate = False
+        image_trace_handler = RotatingFileHandler(
+            settings.log_path / "image-agent.jsonl",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        image_trace_handler.setFormatter(logging.Formatter("%(message)s"))
+        image_trace_logger.addHandler(image_trace_handler)
+        image_trace_logger._didi_trace_configured = True  # type: ignore[attr-defined]
+
     # 第三方库的 DEBUG 日志噪声过大。
     logging.getLogger("watchdog").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)

@@ -27,9 +27,22 @@ class _Call:
         }
 
 
-def _response(*calls: _Call, content: str = ""):
+def _response(
+    *calls: _Call, content: str = "", finish_reason: str | None = None
+):
+    if finish_reason is None:
+        finish_reason = "tool_calls" if calls else "stop"
     message = SimpleNamespace(content=content, tool_calls=list(calls))
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    usage = SimpleNamespace(
+        prompt_tokens=100,
+        completion_tokens=20,
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=5),
+        prompt_cache_hit_tokens=0,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason=finish_reason)],
+        usage=usage,
+    )
 
 
 class _FakeCompletions:
@@ -304,3 +317,205 @@ async def test_finish_before_classify_is_rejected(
     assert result.verdict == "uncertain"
     assert result.status == "ready"
     assert result.needs_attention is True
+
+
+async def test_length_truncation_retries_and_completes(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """finish_reason=length 不应算作 idle：压缩思考后重试当前轮。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "length.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(finish_reason="length"),
+            _response(
+                _Call("set_enhance", {"contrast": 1.15, "sharpness": 1.1})
+            ),
+            _response(_Call("finish", {"summary": "增强"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "length.jpg"
+    )
+    assert result.status == "ready"
+    assert result.verdict == "printable"
+    assert result.plan.enhance.contrast == 1.15
+    assert result.steps == 4
+    assert result.error is None
+
+
+async def test_repeated_length_truncation_marks_failed(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """连续截断超过重试上限时，明确失败，而不是伪装成“步数上限”。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "length-fail.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(finish_reason="length"),
+            _response(finish_reason="length"),
+            _response(finish_reason="length"),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "length-fail.jpg"
+    )
+    assert result.status == "failed"
+    assert result.verdict == "printable"
+    assert "长度上限" in (result.error or "")
+    assert "未完成" in result.summary
+
+
+async def test_incomplete_printable_is_failed_not_ready(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """连续两次不调工具时保留计划，但状态必须是 failed。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "idle.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(content="我再看一下"),
+            _response(content=""),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "idle.jpg"
+    )
+    assert result.status == "failed"
+    assert "没有调用工具" in (result.error or "")
+    assert "未完成" in result.summary
+    assert result.warnings
+
+
+async def test_erase_tool_adds_white_region(
+    settings, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "erase.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "erase",
+                    {"page": 1, "boxes": [[0.0, 0.0, 1.0, 0.04]]},
+                )
+            ),
+            _response(_Call("finish", {"summary": "擦掉纸边黑边"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "erase.jpg"
+    )
+    assert result.status == "ready"
+    assert result.plan.erasures.active
+    assert result.plan.erasures.regions[0].page == 1
+    assert "纸边" in result.summary
+
+
+async def test_undo_restores_previous_plan(
+    settings, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "undo.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call("set_enhance", {"contrast": 1.3, "sharpness": 1.2})
+            ),
+            _response(_Call("undo")),
+            _response(_Call("finish", {"summary": "撤销后按原图"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "undo.jpg"
+    )
+    assert result.status == "ready"
+    assert result.plan.enhance.contrast == 1.0
+    assert result.plan.enhance.sharpness == 1.0
+
+
+def test_erase_comparison_images(settings, tmp_path) -> None:
+    """erase 返回“前/后”对比图，模型能看到是否擦掉了文字。"""
+    import base64
+    import io
+
+    from app.imagepipe.edit_plan import EditPlan, EraserRegion
+
+    path = _image(tmp_path / "compare.jpg")
+    agent = ImageEditAgent(settings)
+    agent._path = path
+    agent._plan = EditPlan()
+    images = agent._erase_comparisons(
+        [EraserRegion.create(1, [0.0, 0.0, 1.0, 0.1])]
+    )
+    assert len(images) == 1
+    label, data, mime = images[0]
+    assert "前后对比" in label
+    assert mime == "image/jpeg"
+    image = Image.open(io.BytesIO(base64.b64decode(data)))
+    try:
+        assert image.width > 0 and image.height > 0
+    finally:
+        image.close()
+
+
+def test_verify_crop_returns_corners_and_full_edges(
+    settings, tmp_path
+) -> None:
+    """四角 + 左右/上下整条边，边中任意高度切字都能看到。"""
+    import base64
+    import io
+
+    from app.imagepipe.edit import verify_crop_images
+    from app.imagepipe.edit_plan import CropPlan, EditPlan
+
+    path = _image(tmp_path / "verify.jpg", size=(1200, 1600))
+    plan = EditPlan(crop=CropPlan.rect([0.05, 0.05, 0.95, 0.95]))
+    crops = verify_crop_images(path, plan)
+    assert len(crops) == 3
+    labels = [label for label, _data, _mime in crops]
+    assert "四角" in labels[0]
+    assert "左右" in labels[1]
+    assert "上下" in labels[2]
+    for _label, data, mime in crops:
+        assert mime == "image/jpeg"
+        image = Image.open(io.BytesIO(base64.b64decode(data)))
+        try:
+            assert image.width > 0 and image.height > 0
+        finally:
+            image.close()
+    corner = Image.open(io.BytesIO(base64.b64decode(crops[0][1])))
+    try:
+        assert corner.size == (1024, 1024)
+    finally:
+        corner.close()
