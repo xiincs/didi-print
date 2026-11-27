@@ -91,6 +91,52 @@ def test_capture_reports_non_text_error(local_client, monkeypatch) -> None:
     assert "不是纯文字" in response.json()["detail"]
 
 
+def _record_events(local_client, monkeypatch) -> list[dict]:
+    events: list[dict] = []
+
+    async def record(event: dict) -> None:
+        events.append(event)
+
+    monkeypatch.setattr(local_client.app.state.runtime.events, "publish", record)
+    return events
+
+
+def test_capture_publishes_overlay_lifecycle(local_client, monkeypatch) -> None:
+    _fake_capture(monkeypatch, local_client)
+    _fake_layout(monkeypatch, local_client)
+    events = _record_events(local_client, monkeypatch)
+
+    response = local_client.post("/api/content/wechat-text/capture")
+    assert response.status_code == 200, response.text
+    types = [event["type"] for event in events]
+    assert types[0] == "wechat.capture.started"
+    finished_index = types.index("wechat.capture.finished")
+    assert events[finished_index]["ok"] is True
+    # finished 之后只允许非接管的普通进度（排版/预览），前端不会再用它驱动特效。
+    assert all(
+        event_type == "wechat.capture.progress"
+        for event_type in types[finished_index + 1 :]
+    )
+
+
+def test_capture_failure_publishes_overlay_error(local_client, monkeypatch) -> None:
+    reader = local_client.app.state.runtime.wechat_text_reader
+
+    async def fail(**_kwargs) -> str:
+        raise WechatTextError("最后一条不是纯文字。")
+
+    monkeypatch.setattr(reader, "capture_last_message", fail)
+    events = _record_events(local_client, monkeypatch)
+
+    response = local_client.post("/api/content/wechat-text/capture")
+    assert response.status_code == 422
+    types = [event["type"] for event in events]
+    assert types[0] == "wechat.capture.started"
+    assert types[-1] == "wechat.capture.finished"
+    assert events[-1]["ok"] is False
+    assert "不是纯文字" in events[-1]["message"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="桌面自动化只在 Windows 可用")
 def test_reader_unwraps_mcp_exception_group(settings, monkeypatch) -> None:
     """MCP 客户端退出会把业务异常包进 ExceptionGroup，不能变成通用 500。"""

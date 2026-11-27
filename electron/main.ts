@@ -1,8 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, shell } from 'electron';
+import type { Display } from 'electron';
 import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { OVERLAY_TITLE, overlayHtml } from './overlay';
 
 const isDev = !app.isPackaged;
 const backendPort = Number(process.env.DIDI_PRINT_PORT || 8080);
@@ -156,6 +158,7 @@ function startBackend(): void {
   backendProcess.on('exit', (code, signal) => {
     console.log(`[didi] 后端退出 code=${code} signal=${signal}`);
     backendProcess = null;
+    hideOverlayWindows();
     if (!quitting) {
       dialog.showErrorBox(
         '打印助手已停止',
@@ -218,6 +221,303 @@ function loadErrorPage(window: BrowserWindow, title: string, detail: string): vo
   void window.loadURL(`data:text/html;charset=utf-8,${encoded}`);
 }
 
+/* ------------------------------------------------------------------ */
+/* 屏幕边缘「Agent 接管」覆盖层                                         */
+/* ------------------------------------------------------------------ */
+
+type CaptureOverlayState =
+  | 'armed'
+  | 'running'
+  | 'paused'
+  | 'done'
+  | 'error'
+  | 'hidden';
+
+interface CaptureOverlayPayload {
+  state: CaptureOverlayState;
+  title?: string;
+  detail?: string;
+  message?: string;
+  seconds?: number;
+}
+
+// WDA_EXCLUDEFROMCAPTURE 需要 Windows 10 2004（build 19041）及以上；
+// 旧系统只能拍到黑块，会把 Agent 的截图整个挡黑，因此宁可不显示特效。
+function supportsCaptureExclusion(): boolean {
+  if (process.platform !== 'win32') {
+    return true;
+  }
+  try {
+    const build = Number(process.getSystemVersion().split('.')[2] ?? '0');
+    return build === 0 || build >= 19041;
+  } catch {
+    return true;
+  }
+}
+
+// DIDI_CAPTURE_OVERLAY=0 可临时关闭；用于排查截图/OCR 兼容性问题。
+const OVERLAY_ENABLED =
+  process.env.DIDI_CAPTURE_OVERLAY !== '0' && supportsCaptureExclusion();
+const OVERLAY_DONE_MS = 2_600;
+const OVERLAY_ERROR_MS = 5_200;
+const OVERLAY_MAX_MS = 5 * 60 * 1000;
+const OVERLAY_FADE_MS = 360;
+const overlayWindows = new Map<number, BrowserWindow>();
+let overlayPayload: CaptureOverlayPayload = { state: 'hidden' };
+let overlayHideTimer: NodeJS.Timeout | null = null;
+let overlaySafetyTimer: NodeJS.Timeout | null = null;
+let overlayScreenHooksBound = false;
+
+let cachedOverlayFontUrl: string | null | undefined;
+
+function overlayFontUrl(): string | null {
+  if (cachedOverlayFontUrl !== undefined) {
+    return cachedOverlayFontUrl;
+  }
+  const fontPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'inter-latin-wght-normal.woff2')
+    : path.join(
+        repoRoot(),
+        'node_modules',
+        '@fontsource-variable',
+        'inter',
+        'files',
+        'inter-latin-wght-normal.woff2',
+      );
+  try {
+    // 覆盖层是 data: 页面，不能直接读 file:// 字体；内联成 data URL 才能加载。
+    const data = fs.readFileSync(fontPath);
+    cachedOverlayFontUrl = `data:font/woff2;base64,${data.toString('base64')}`;
+  } catch {
+    cachedOverlayFontUrl = null;
+  }
+  return cachedOverlayFontUrl;
+}
+
+function overlayUrl(): string {
+  const html = overlayHtml(overlayFontUrl() ?? undefined);
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+function createOverlayWindow(display: Display): BrowserWindow {
+  const window = new BrowserWindow({
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: Math.max(1, display.bounds.width),
+    height: Math.max(1, display.bounds.height),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    title: OVERLAY_TITLE,
+    webPreferences: {
+      preload: path.join(__dirname, 'overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  // 置顶但不抢焦点、鼠标完全穿透；截图/OCR 里看不到这层特效。
+  window.setAlwaysOnTop(true, 'screen-saver');
+  window.setFocusable(false);
+  window.setIgnoreMouseEvents(true, { forward: true });
+  window.setContentProtection(true);
+  window.setMenuBarVisibility(false);
+  if (process.platform === 'darwin') {
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
+
+  window.on('closed', () => {
+    overlayWindows.delete(display.id);
+  });
+
+  void window.loadURL(overlayUrl());
+  return window;
+}
+
+function destroyOverlayWindows(): void {
+  for (const window of overlayWindows.values()) {
+    if (!window.isDestroyed()) {
+      window.destroy();
+    }
+  }
+  overlayWindows.clear();
+}
+
+function dispatchOverlayState(
+  window: BrowserWindow,
+  payload: CaptureOverlayPayload,
+  show: boolean,
+): void {
+  const send = (): void => {
+    if (!window.isDestroyed()) {
+      window.webContents.send('overlay:state', payload);
+    }
+  };
+  if (window.webContents.isLoadingMainFrame()) {
+    window.webContents.once('did-finish-load', send);
+  } else {
+    send();
+  }
+  if (show && !window.isVisible()) {
+    // showInactive 不会把键盘焦点从微信抢走。
+    window.showInactive();
+  }
+}
+
+function rebuildOverlayWindows(): void {
+  if (!OVERLAY_ENABLED) {
+    destroyOverlayWindows();
+    return;
+  }
+  destroyOverlayWindows();
+  for (const display of screen.getAllDisplays()) {
+    overlayWindows.set(display.id, createOverlayWindow(display));
+  }
+  if (overlayPayload.state !== 'hidden') {
+    for (const window of overlayWindows.values()) {
+      dispatchOverlayState(window, overlayPayload, true);
+    }
+  }
+}
+
+function clearOverlayTimers(): void {
+  if (overlayHideTimer !== null) {
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = null;
+  }
+  if (overlaySafetyTimer !== null) {
+    clearTimeout(overlaySafetyTimer);
+    overlaySafetyTimer = null;
+  }
+}
+
+function hideOverlayWindows(): void {
+  clearOverlayTimers();
+  overlayPayload = { state: 'hidden' };
+  for (const window of overlayWindows.values()) {
+    dispatchOverlayState(window, { state: 'hidden' }, false);
+  }
+  overlayHideTimer = setTimeout(() => {
+    overlayHideTimer = null;
+    for (const window of overlayWindows.values()) {
+      if (!window.isDestroyed()) {
+        window.hide();
+      }
+    }
+  }, OVERLAY_FADE_MS);
+}
+
+function sanitizeOverlayPayload(raw: unknown): CaptureOverlayPayload | null {
+  if (raw === null || typeof raw !== 'object') {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+  const state = typeof value.state === 'string' ? value.state : '';
+  if (
+    state !== 'armed' &&
+    state !== 'running' &&
+    state !== 'paused' &&
+    state !== 'done' &&
+    state !== 'error' &&
+    state !== 'hidden'
+  ) {
+    return null;
+  }
+  const text = (input: unknown, limit: number): string | undefined =>
+    typeof input === 'string' ? input.slice(0, limit) : undefined;
+  const seconds = Number(value.seconds);
+  return {
+    state,
+    title: text(value.title, 80),
+    detail: text(value.detail, 180),
+    message: text(value.message, 180),
+    seconds: Number.isFinite(seconds)
+      ? Math.min(10, Math.max(1, Math.round(seconds)))
+      : undefined,
+  };
+}
+
+function applyOverlayPayload(raw: unknown): void {
+  if (!OVERLAY_ENABLED) {
+    return;
+  }
+  const payload = sanitizeOverlayPayload(raw);
+  if (payload === null) {
+    return;
+  }
+  // 结束态之后迟到的 running 进度不要覆盖“完成/失败”画面。
+  if (
+    payload.state === 'running' &&
+    (overlayPayload.state === 'done' || overlayPayload.state === 'error')
+  ) {
+    return;
+  }
+  // 只清掉“准备隐藏”的定时器；接管期间的总时长兜底不能每次进度都重置。
+  if (overlayHideTimer !== null) {
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = null;
+  }
+  overlayPayload = payload;
+  if (payload.state === 'hidden') {
+    hideOverlayWindows();
+    return;
+  }
+  if (overlayWindows.size === 0) {
+    rebuildOverlayWindows();
+  }
+  for (const window of overlayWindows.values()) {
+    dispatchOverlayState(window, payload, true);
+  }
+  if (payload.state === 'done') {
+    if (overlaySafetyTimer !== null) {
+      clearTimeout(overlaySafetyTimer);
+      overlaySafetyTimer = null;
+    }
+    overlayHideTimer = setTimeout(hideOverlayWindows, OVERLAY_DONE_MS);
+  } else if (payload.state === 'error') {
+    if (overlaySafetyTimer !== null) {
+      clearTimeout(overlaySafetyTimer);
+      overlaySafetyTimer = null;
+    }
+    overlayHideTimer = setTimeout(hideOverlayWindows, OVERLAY_ERROR_MS);
+  } else if (overlaySafetyTimer === null) {
+    // 兜底：即使前端没发结束事件，也不会让特效永久留在屏幕上。
+    overlaySafetyTimer = setTimeout(hideOverlayWindows, OVERLAY_MAX_MS);
+  }
+}
+
+function setupOverlayWindows(): void {
+  if (!OVERLAY_ENABLED) {
+    return;
+  }
+  rebuildOverlayWindows();
+  if (overlayScreenHooksBound) {
+    return;
+  }
+  overlayScreenHooksBound = true;
+  const refresh = (): void => rebuildOverlayWindows();
+  screen.on('display-added', refresh);
+  screen.on('display-removed', refresh);
+  screen.on('display-metrics-changed', refresh);
+}
+
+function closeOverlayWindows(): void {
+  clearOverlayTimers();
+  overlayPayload = { state: 'hidden' };
+  destroyOverlayWindows();
+}
+
 async function createWindow(backendReady: boolean): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -270,6 +570,7 @@ async function createWindow(backendReady: boolean): Promise<void> {
   });
 
   mainWindow.on('closed', () => {
+    closeOverlayWindows();
     mainWindow = null;
   });
 
@@ -318,14 +619,24 @@ if (!gotLock) {
 
   ipcMain.handle('app:read-clipboard-text', () => clipboard.readText());
 
+  // 渲染进程把「微信读取接管 / 进度 / 完成」状态发过来；只接受主窗口。
+  ipcMain.on('overlay:state', (event, payload: unknown) => {
+    if (mainWindow === null || event.sender !== mainWindow.webContents) {
+      return;
+    }
+    applyOverlayPayload(payload);
+  });
+
   app.whenReady().then(async () => {
     ensureAutoStart();
     startBackend();
+    setupOverlayWindows();
     const backendReady = await waitForHealth();
     await createWindow(backendReady);
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (mainWindow === null) {
+        setupOverlayWindows();
         void createWindow(true);
       }
     });
@@ -338,6 +649,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    closeOverlayWindows();
     stopBackend();
   });
 }

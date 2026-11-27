@@ -115,22 +115,50 @@ async def _capture_wechat_text(
     )
 
     async with _capture_lock:
+        # 前端用这两个生命周期事件驱动屏幕边缘的“接管”特效；进度事件沿用 progress。
+        await runtime.events.publish(
+            {
+                "type": "wechat.capture.started",
+                "message": "正在接管电脑，准备读取文件传输助手…",
+                "seconds": 3,
+            }
+        )
+        capture_ok = False
+        capture_error: str | None = None
         try:
-            text = await runtime.wechat_text_reader.capture_last_message(
-                progress=progress, trace=trace
+            try:
+                text = await runtime.wechat_text_reader.capture_last_message(
+                    progress=progress, trace=trace
+                )
+            except WechatTextError as exc:
+                capture_error = str(exc)
+                trace.event("capture_error", error=capture_error)
+                raise HTTPException(status_code=422, detail=capture_error) from exc
+            except Exception:
+                logger.exception("读取文件传输助手失败")
+                capture_error = (
+                    "读取微信内容时出错了，请重试；如果反复失败，请确认微信已打开。"
+                )
+                trace.event("capture_exception")
+                raise HTTPException(
+                    status_code=500,
+                    detail=capture_error,
+                ) from None
+            capture_ok = True
+            trace.event("capture_done", chars=len(text))
+            await progress("正在交给定制打印 AI 处理…")
+        finally:
+            await runtime.events.publish(
+                {
+                    "type": "wechat.capture.finished",
+                    "ok": capture_ok,
+                    "message": (
+                        "读取完成"
+                        if capture_ok
+                        else capture_error or "读取未完成"
+                    ),
+                }
             )
-        except WechatTextError as exc:
-            trace.event("capture_error", error=str(exc))
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except Exception:
-            logger.exception("读取文件传输助手失败")
-            trace.event("capture_exception")
-            raise HTTPException(
-                status_code=500,
-                detail="读取微信内容时出错了，请重试；如果反复失败，请确认微信已打开。",
-            ) from None
-        trace.event("capture_done", chars=len(text))
-        await progress("正在交给定制打印 Agent 处理…")
         layout_started = time.perf_counter()
         try:
             # 和聊天里的“定制打印”完全同一条流程：微信原文直接作为提示词。

@@ -6,6 +6,22 @@ declare module '*.vue' {
   export default component;
 }
 
+type CaptureOverlayState =
+  | 'armed'
+  | 'running'
+  | 'paused'
+  | 'done'
+  | 'error'
+  | 'hidden';
+
+interface CaptureOverlayPayload {
+  state: CaptureOverlayState;
+  title?: string;
+  detail?: string;
+  message?: string;
+  seconds?: number;
+}
+
 interface DidiDesktopApi {
   getRuntimeInfo(): Promise<{
     version: string;
@@ -15,6 +31,7 @@ interface DidiDesktopApi {
   }>;
   quit(): Promise<void>;
   readClipboardText?(): Promise<string>;
+  setCaptureOverlay?(payload: CaptureOverlayPayload): void;
 }
 
 interface Window {

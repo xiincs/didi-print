@@ -203,6 +203,13 @@ def test_pick_helper_chat_line_and_last_message_line() -> None:
     assert last is not None
     assert last.text == "明天带水彩笔"
     assert pick_last_message_line([line("12:30", y=20)]) is None
+    # 接管特效即使被 OCR 读到，也不能当成最后一条消息。
+    assert pick_last_message_line(
+        [
+            line("今天的作业：口算一页", y=120),
+            line("AGENT TAKEOVER · 请勿操作鼠标键盘", y=300),
+        ]
+    ).text == "今天的作业：口算一页"
 
 
 def test_copy_menu_requires_message_items_and_no_input_markers() -> None:
@@ -287,6 +294,42 @@ def test_select_wechat_requires_visible_window() -> None:
     hidden = window(1, on_screen=False)
     minimized = window(2, minimized=True)
     assert select_wechat_window([hidden, minimized]) is None
+
+
+def test_windows_filters_capture_overlay() -> None:
+    payload = json.dumps(
+        {
+            "windows": [
+                {
+                    "windowId": 9,
+                    "pid": 20,
+                    "title": "__didi_capture_overlay__",
+                    "bundleId": "electron.exe",
+                    "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                    "isFocused": True,
+                    "minimized": False,
+                    "isOnScreen": True,
+                    "kind": "main",
+                },
+                {
+                    "windowId": 1,
+                    "pid": 10,
+                    "title": "微信",
+                    "bundleId": "Weixin.exe",
+                    "bounds": {"x": 0, "y": 0, "width": 1000, "height": 800},
+                    "isFocused": False,
+                    "minimized": False,
+                    "isOnScreen": True,
+                    "kind": "main",
+                },
+            ]
+        }
+    )
+    windows = wechat_module._windows(payload)
+    assert [item.window_id for item in windows] == [1]
+    assert wechat_module.is_overlay_window(
+        window(9, title="__didi_capture_overlay__", bundle="electron.exe")
+    )
 
 
 def test_select_popup_near_click() -> None:

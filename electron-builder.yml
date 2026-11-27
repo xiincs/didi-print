@@ -14,6 +14,9 @@ files:
 extraResources:
   - from: build/icon.ico
     to: icon.ico
+  # 接管特效使用与主界面相同的 Inter 字体（额外分发，避免 asar 内加载字体）。
+  - from: node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2
+    to: inter-latin-wght-normal.woff2
   - from: backend/config.packaged.yaml
     to: config.default.yaml
   - from: backend/dist/didi-print-backend

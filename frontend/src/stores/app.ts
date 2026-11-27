@@ -15,6 +15,7 @@ import type {
 let socket: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let fileRefreshTimer: number | null = null;
+let captureOverlayActive = false;
 
 function localId(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -457,9 +458,36 @@ export const useAppStore = defineStore('app', {
           const payload = JSON.parse(event.data as string) as {
             type?: string;
             message?: string;
+            ok?: boolean;
           };
-          if (payload.type === 'wechat.capture.progress') {
+          if (payload.type === 'wechat.capture.started') {
+            captureOverlayActive = true;
+            this.wechatProgress = payload.message || '正在接管电脑…';
+            window.didiDesktop?.setCaptureOverlay?.({
+              state: 'armed',
+              title: '准备接管电脑',
+              detail: '请松开鼠标键盘，3 秒后开始',
+              seconds: 3,
+            });
+          } else if (payload.type === 'wechat.capture.progress') {
             this.wechatProgress = payload.message || '';
+            if (captureOverlayActive) {
+              window.didiDesktop?.setCaptureOverlay?.({
+                state: 'running',
+                title: 'AI 正在接管电脑',
+                detail: payload.message || '请勿操作鼠标键盘',
+              });
+            }
+          } else if (payload.type === 'wechat.capture.finished') {
+            captureOverlayActive = false;
+            this.wechatProgress = '';
+            window.didiDesktop?.setCaptureOverlay?.({
+              state: payload.ok ? 'done' : 'error',
+              title: payload.ok ? '读取完成' : '读取未完成',
+              detail: payload.ok
+                ? '可以继续使用电脑了'
+                : payload.message || '请重试',
+            });
           } else if (payload.type === 'file.ingested') {
             if (fileRefreshTimer !== null) {
               window.clearTimeout(fileRefreshTimer);

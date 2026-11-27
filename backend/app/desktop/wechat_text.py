@@ -211,6 +211,21 @@ _CHAT_NOISE = (
     "撤回了一条消息",
     "以上是打招呼的内容",
 )
+# Electron 接管特效可能被 OCR 读进来；即使窗口截图没被排除，也不能把它当消息。
+_OVERLAY_OCR_MARKERS = (
+    "aitakeover",
+    "ai正在接管电脑",
+    "请勿操作鼠标键盘",
+    "准备接管电脑",
+    # 兼容旧版本特效文字，避免升级过程中被当成消息。
+    "agenttakeover",
+    "agent正在接管电脑",
+)
+
+
+def is_overlay_ocr_text(text: str) -> bool:
+    normalized = normalize_label(text).lower()
+    return any(marker in normalized for marker in _OVERLAY_OCR_MARKERS)
 
 
 def pick_last_message_line(lines: Sequence[OcrLine]) -> OcrLine | None:
@@ -221,6 +236,8 @@ def pick_last_message_line(lines: Sequence[OcrLine]) -> OcrLine | None:
         if len(text) < 2 or _TIME_LABEL.match(text):
             continue
         if any(marker in text for marker in _CHAT_NOISE):
+            continue
+        if is_overlay_ocr_text(text):
             continue
         candidates.append(line)
     if not candidates:
@@ -1090,8 +1107,23 @@ async def _emit_progress(
         logger.debug("进度推送失败：%s", message, exc_info=True)
 
 
+_OVERLAY_WINDOW_TITLE = "__didi_capture_overlay__"
+
+
+def is_overlay_window(window: WindowInfo) -> bool:
+    """识别 Electron 的接管特效窗口，避免被当成微信/前台窗口。"""
+    title = window.title.strip()
+    return title == _OVERLAY_WINDOW_TITLE or title.startswith(
+        "__didi_capture_overlay"
+    )
+
+
 def _windows(payload: str) -> list[WindowInfo]:
-    return parse_windows(payload)
+    return [
+        window
+        for window in parse_windows(payload)
+        if not is_overlay_window(window)
+    ]
 
 
 def _decode_console(raw: bytes) -> str:
@@ -1311,7 +1343,7 @@ class WechatDesktopReader:
                         # 模型不可用（余额/密钥/网络）时优先告诉家人真正原因。
                         raise WechatTextError(str(agent_error)) from None
                     raise WechatTextError(
-                        f"自动操作 Agent 失败：{agent_error}。"
+                        f"自动操作 AI 失败：{agent_error}。"
                         f"本地兜底也失败：{fallback_exc}"
                     ) from None
                 raise
@@ -1355,7 +1387,7 @@ class WechatDesktopReader:
                     chars=len(text),
                 )
                 return text, None
-            agent_error = AgentUnavailable("Agent 没有返回文字")
+            agent_error = AgentUnavailable("AI 没有返回文字")
         except AgentUnavailable as exc:
             logger.warning("LLM 桌面 Agent 不可用，回退本地步骤：%s", exc)
             self._trace_event(
@@ -1398,7 +1430,7 @@ class WechatDesktopReader:
                 error=type(exc).__name__,
             )
             agent_error = exc
-        await _emit_progress(progress, "Agent 暂时不可用，改用本地步骤…")
+        await _emit_progress(progress, "AI 暂时不可用，改用本地步骤…")
         self._trace_event("fallback_start", agent_error=str(agent_error))
         # 关闭 Agent 可能留下的右键菜单/搜索框，给兜底一个干净状态。
         with contextlib.suppress(Exception):
@@ -1647,8 +1679,11 @@ class WechatDesktopReader:
                     (
                         window
                         for window in windows
-                        if "滴滴打印" in window.title
-                        or "electron" in window.bundle_id.lower()
+                        if not is_overlay_window(window)
+                        and (
+                            "滴滴打印" in window.title
+                            or "electron" in window.bundle_id.lower()
+                        )
                     ),
                     None,
                 )

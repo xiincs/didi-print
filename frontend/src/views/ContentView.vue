@@ -222,7 +222,7 @@ async function captureWechat(): Promise<void> {
   error.value = '';
   printMessage.value = '';
   printError.value = '';
-  store.wechatProgress = '正在启动自动操作 Agent…';
+  store.wechatProgress = '正在启动 AI…';
   captureSeconds.value = 0;
   if (captureTimer !== null) {
     window.clearInterval(captureTimer);
@@ -554,15 +554,16 @@ async function printIt(): Promise<void> {
           <h2 id="wechat-dialog-title">从文件传输助手读取文字</h2>
           <ol>
             <li>
-              点“开始读取”后，内置 Agent 会自己看屏幕、决定每一步操作：
+              点“开始读取”后，内置 AI 会自己看屏幕、决定每一步操作：
               恢复或打开电脑微信、进入「文件传输助手」、定位最后一条并复制。
             </li>
             <li>
-              如果微信停在登录页，请先用手机扫码登录；登录后 Agent 会继续。
+              如果微信停在登录页，请先用手机扫码登录；登录后 AI 会继续。
             </li>
             <li>确认老师发的文字是最后一条；多条请合并成一条或分次获取。</li>
             <li>
-              读取期间不要动鼠标和键盘；Agent 可能需要 1–3 分钟。
+              读取期间不要动鼠标和键盘；AI 可能需要 1–3 分钟。
+              开始后屏幕边缘会出现蓝色光效，表示电脑正在被 AI 接管。
             </li>
           </ol>
           <p class="wechat-dialog-tip">
@@ -571,7 +572,7 @@ async function printIt(): Promise<void> {
           <p v-if="capturingWechat" class="wechat-progress">
             <span class="wechat-progress-dot"></span>
             <span class="wechat-progress-text">
-              {{ store.wechatProgress || 'Agent 正在操作电脑…' }}
+              {{ store.wechatProgress || 'AI 正在操作电脑…' }}
             </span>
             <span class="wechat-progress-timer">已等待 {{ captureSeconds }} 秒</span>
           </p>
