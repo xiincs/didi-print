@@ -679,13 +679,16 @@ def _find_wechat_main_hwnd() -> int | None:
                 return True
             cls = win32gui.GetClassName(hwnd)
             title = win32gui.GetWindowText(hwnd)
-            if cls != "Qt51514QWindowIcon" and not any(
+            # 微信 4.x 主窗口是 Qt 的 QWindowIcon；不同版本 Qt 前缀会变，
+            # 不能只认 Qt51514。标题兜底兼容旧版/自绘窗口。
+            is_qt_window = cls.startswith("Qt") and cls.endswith("QWindowIcon")
+            if not is_qt_window and not any(
                 marker in title for marker in ("微信", "Weixin", "WeChat")
             ):
                 return True
             left, top, right, bottom = win32gui.GetWindowRect(hwnd)
             area = max(0, right - left) * max(0, bottom - top)
-            candidates.append((cls == "Qt51514QWindowIcon", area, hwnd, title))
+            candidates.append((is_qt_window, area, hwnd, title))
         except Exception:
             pass
         return True
@@ -775,9 +778,21 @@ async def find_wechat_executable(skill: _Skill) -> str:
     return ""
 
 
-def launch_wechat_cold(exe: str) -> bool:
-    """微信完全没运行时启动第一个实例；已有进程时绝不执行。"""
-    if not exe or _wechat_pids():
+def launch_wechat_cold(
+    exe: str,
+    *,
+    allow_existing_process: bool = False,
+) -> bool:
+    """启动微信。
+
+    默认只在完全没有微信进程时执行。`allow_existing_process=True` 用于
+    “进程还在、但没有任何微信窗口”的残留状态（例如退出微信后残留的
+    Weixin.exe）：微信是单实例程序，再次执行 exe 只会唤出已有实例或
+    立即退出，不会打开第二个可登录窗口。
+    """
+    if not exe:
+        return False
+    if _wechat_pids() and not allow_existing_process:
         return False
     try:
         os.startfile(exe)  # type: ignore[attr-defined]
@@ -1725,27 +1740,30 @@ class WechatDesktopReader:
         if main is not None:
             return main, False
 
-        # 托盘隐藏时 list_windows 可能一个微信窗口都没有，但进程仍在运行。
-        # 只对已有 HWND 调 ShowWindow，绝不执行 exe（否则会开第二个微信登录窗口）。
+        # 关键：进程存在 ≠ 微信在托盘。退出微信后可能残留一个无窗口的
+        # Weixin.exe；只有真正枚举到微信主窗口 HWND 才按“托盘/最小化”处理。
         pids = _wechat_pids()
+        hwnd, visible = wechat_window_state() if pids else (None, False)
+        app_window = select_wechat_app_window(windows)
         self._trace_event(
             "window_lookup",
             visible_wechat_windows=len(
                 [w for w in windows if is_wechat_process(w.bundle_id)]
             ),
             wechat_pids=len(pids),
+            main_hwnd=hwnd,
+            hwnd_visible=visible if hwnd is not None else None,
+            minimized_app_window=app_window is not None,
         )
-        if pids:
+
+        if hwnd is not None or app_window is not None:
+            # 微信确实有窗口（最小化/托盘隐藏）：只恢复已有窗口，绝不执行 exe。
             await _emit_progress(
                 progress, "微信已在托盘运行，正在唤出已有窗口…"
             )
-            hwnd, visible = wechat_window_state()
-            self._trace_event(
-                "tray_state", hwnd=hwnd, visible=visible, pids=len(pids)
-            )
             main: WindowInfo | None = None
             method = ""
-            if not visible:
+            if hwnd is not None and not visible:
                 # 优先让微信自己的快捷键恢复，避免强制 ShowWindow 卡住 Qt UI。
                 with contextlib.suppress(Exception):
                     await skill.call(
@@ -1778,6 +1796,18 @@ class WechatDesktopReader:
                     if main is not None:
                         break
                     await asyncio.sleep(0.4)
+            if main is None and app_window is not None:
+                # pywin32 没找到句柄时，交给 skill 再试一次应用级恢复。
+                await skill.call(
+                    "open_application",
+                    {"bundle_id": app_window.bundle_id},
+                    retries=1,
+                    ignore_errors=True,
+                )
+                main = await self._wait_for_wechat_window(
+                    skill, time.monotonic() + 5.0
+                )
+                method = "open_application"
             if main is not None:
                 logger.info("已唤出微信托盘窗口（%s）", method)
                 await asyncio.sleep(1.0)
@@ -1789,18 +1819,41 @@ class WechatDesktopReader:
                 return main, True
             self._trace_event("window_restore_failed", pids=len(pids))
             raise WechatTextError(
-                "微信已经在托盘里运行，但没能自动唤出窗口。"
+                "微信窗口在系统托盘里，但没能自动唤出。"
                 "请点一下系统托盘里的微信图标，再点一次“开始读取”。"
                 "不要重新打开微信，否则会出现第二个登录窗口。"
             )
 
-        # 走到这里说明 psutil 完全找不到微信进程，才可以启动第一个实例。
-        await _emit_progress(progress, "微信没有运行，正在启动微信…")
-        exe = await find_wechat_executable(skill)
-        self._trace_event("cold_start", exe=exe)
+        if pids:
+            # 有微信进程但没有任何窗口：可能是刚启动还在加载，也可能是
+            # 退出微信后残留的僵尸进程。先短暂等待，等不到就重新启动微信。
+            await _emit_progress(
+                progress, "检测到微信后台进程但没有窗口，正在确认状态…"
+            )
+            main = await self._wait_for_wechat_window(
+                skill, time.monotonic() + 2.0
+            )
+            if main is not None:
+                self._trace_event(
+                    "window_restored",
+                    method="startup_wait",
+                    window_id=main.window_id,
+                )
+                return main, True
+            self._trace_event("windowless_process", pids=len(pids))
+            await _emit_progress(progress, "微信没有可用窗口，正在启动微信…")
+        else:
+            await _emit_progress(progress, "微信没有运行，正在启动微信…")
+
+        # 微信是单实例程序：即使残留了无窗口进程，再次执行 exe 也只会
+        # 唤出已有实例或立即退出，不会出现第二个可登录窗口。
+        exe = _running_wechat_exe() or await find_wechat_executable(skill)
+        self._trace_event("cold_start", exe=exe, existing_processes=len(pids))
         launched = False
         if exe:
-            launched = launch_wechat_cold(exe)
+            launched = launch_wechat_cold(
+                exe, allow_existing_process=bool(pids)
+            )
             self._trace_event("cold_launch", exe=exe, launched=launched)
             if launched:
                 main = await self._wait_for_wechat_window(
@@ -1814,10 +1867,6 @@ class WechatDesktopReader:
                         window_id=main.window_id,
                     )
                     return main, True
-                raise WechatTextError(
-                    "微信已经启动，但窗口没有出现；可能仍在加载或需要在手机上"
-                    "扫码登录。请确认微信登录后再点一次“开始读取”。"
-                )
 
         app_window = select_wechat_app_window(windows)
         candidates: list[str] = []
@@ -1857,10 +1906,16 @@ class WechatDesktopReader:
             if time.monotonic() >= deadline:
                 break
 
-        if app_window is not None:
+        if pids:
             raise WechatTextError(
-                "微信已最小化到托盘，自动恢复没有成功。"
-                "请手动点开电脑微信的窗口后再试一次。"
+                "检测到微信后台进程但没有窗口，自动启动微信后窗口仍未出现。"
+                "请让家人手动打开电脑微信（如果仍然没有窗口，先在任务管理器"
+                "结束 Weixin.exe）后再点一次“开始读取”。"
+            )
+        if launched:
+            raise WechatTextError(
+                "微信已经启动，但窗口没有出现；可能仍在加载或需要在手机上"
+                "扫码登录。请确认微信登录后再点一次“开始读取”。"
             )
         raise WechatTextError(
             "没有找到微信，已自动尝试启动但没有等到窗口。"
@@ -1870,6 +1925,7 @@ class WechatDesktopReader:
     async def _wait_for_wechat_window(
         self, skill: _Skill, deadline: float
     ) -> WindowInfo | None:
+        wake_tried = False
         while time.monotonic() < deadline:
             windows = _windows(await skill.text("list_windows"))
             main = select_file_helper_window(windows) or select_wechat_window(
@@ -1877,6 +1933,19 @@ class WechatDesktopReader:
             )
             if main is not None:
                 return main
+            if not wake_tried:
+                # 冷启动后微信可能按用户设置直接收进托盘：有 HWND 就发一次
+                # 微信自己的恢复快捷键，再继续等可见窗口。
+                hwnd, visible = wechat_window_state()
+                if hwnd is not None and not visible:
+                    wake_tried = True
+                    with contextlib.suppress(Exception):
+                        await skill.call(
+                            "key",
+                            {"text": "ctrl+alt+w"},
+                            retries=1,
+                            ignore_errors=True,
+                        )
             await asyncio.sleep(0.5)
         return None
 

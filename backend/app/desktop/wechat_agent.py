@@ -37,6 +37,7 @@ from app.desktop.wechat_text import (
     WechatTextError,
     _clipboard_sequence,
     _ocr_png,
+    _running_wechat_exe,
     _save_image,
     _Skill,
     _wechat_pids,
@@ -85,7 +86,7 @@ _GUARDED_TOOLS = {
 }
 _PROGRESS_TEXT = {
     "list_windows": "正在查看微信窗口…",
-    "open_application": "微信可能在托盘里，正在尝试唤醒…",
+    "open_application": "正在检查微信是否在运行…",
     "activate_window": "正在切换到微信窗口…",
     "read_screen_text": "正在识别屏幕上的文字…",
     "screenshot": "正在看屏幕…",
@@ -157,10 +158,11 @@ _SYSTEM_PROMPT = """你是“滴滴打印”的电脑操作 Agent。你的唯一
 
 建议路径（可随时根据观察调整）：
 1. list_windows；没有可见微信窗口就 open_application，然后 wait + list_windows。
-   注意：windows 为空但 processes 里仍有 Weixin.exe，说明微信在托盘里运行，
-   不是“没运行”。open_application 只会用窗口句柄唤出已有窗口，绝不启动第二个微信。
-   如果它返回 ok=false，不要再次尝试启动，调用 finish(error=...)
-   请家人点一下系统托盘里的微信图标。
+   注意：windows 为空但 processes 里仍有 Weixin.exe 时，先看 tray_window/hint：
+   - tray_window 非空 → 微信在系统托盘/最小化运行，open_application 只唤出已有窗口；
+   - tray_window 为空 → 该进程没有任何微信窗口（可能是退出后的残留进程），
+     微信实际上没有可用界面；open_application 会尝试启动微信。
+   如果它返回 ok=false，不要再次尝试启动，调用 finish(error=...) 说明原因。
 2. 确认当前会话是「文件传输助手」：看窗口/聊天标题。不是的话，左键点击左侧会话
    列表里的「文件传输助手」；列表里没有就 key("ctrl+f") + type("文件传输助手")，
    然后点击搜索结果。绝对不要按 Enter，避免把内容发进聊天框。
@@ -812,6 +814,11 @@ class WechatComputerUseAgent:
     async def _tool_list_windows(self, arguments: dict[str, Any]) -> _ToolResult:
         await self._refresh_windows()
         processes = _wechat_processes()
+        # 进程存在不代表微信有界面：退出微信后可能残留无窗口的 Weixin.exe。
+        hwnd, visible = wechat_window_state() if processes else (None, False)
+        tray_window = (
+            {"hwnd": hwnd, "visible": visible} if hwnd is not None else None
+        )
         self._trace_event(
             "list_windows_result",
             windows=len(self._windows),
@@ -819,13 +826,22 @@ class WechatComputerUseAgent:
             visible=len(
                 [w for w in self._windows if w.on_screen and not w.minimized]
             ),
+            main_hwnd=hwnd,
+            hwnd_visible=visible if hwnd is not None else None,
         )
         hint = ""
         if not self._windows and processes:
-            hint = (
-                "微信进程在运行，但没有可见窗口（可能在系统托盘）。"
-                "调用 open_application 只会唤出已有窗口，不会启动第二个微信。"
-            )
+            if tray_window is not None:
+                hint = (
+                    "微信进程在运行，窗口收在系统托盘/最小化。"
+                    "调用 open_application 只会唤出已有窗口，不会启动第二个微信。"
+                )
+            else:
+                hint = (
+                    "检测到微信后台进程（Weixin.exe），但没有任何微信窗口，"
+                    "进程可能是退出后残留的。微信实际上没有可用界面；"
+                    "调用 open_application 会尝试启动微信，不会打开第二个登录窗口。"
+                )
         elif self._windows and select_wechat_window(self._windows) is None:
             hint = "微信窗口已最小化或被隐藏，请调用 open_application 或 activate_window。"
         return _ToolResult(
@@ -835,6 +851,7 @@ class WechatComputerUseAgent:
                     "screen": list(self._screen),
                     "windows": self._window_payloads(),
                     "processes": processes,
+                    "tray_window": tray_window,
                     "hint": hint,
                 }
             )
@@ -842,11 +859,23 @@ class WechatComputerUseAgent:
 
     async def _wait_for_wechat_window(self, timeout: float):
         deadline = time.monotonic() + timeout
+        wake_tried = False
         while time.monotonic() < deadline:
             await self._refresh_windows()
             window = select_wechat_window(self._windows)
             if window is not None:
                 return window
+            if not wake_tried:
+                # 冷启动后微信可能直接收进托盘：有 HWND 就发一次恢复快捷键。
+                hwnd, visible = wechat_window_state()
+                if hwnd is not None and not visible:
+                    wake_tried = True
+                    await self.skill.call(
+                        "key",
+                        {"text": "ctrl+alt+w"},
+                        retries=1,
+                        ignore_errors=True,
+                    )
             await asyncio.sleep(0.5)
         return None
 
@@ -870,15 +899,19 @@ class WechatComputerUseAgent:
                 )
             )
         pids = _wechat_pids()
+        # 进程存在 ≠ 微信有界面：退出微信后可能残留一个无窗口的 Weixin.exe。
+        # 只有真的枚举到微信主窗口 HWND 才按“托盘/最小化”恢复。
+        hwnd, visible = wechat_window_state() if pids else (None, False)
         self._trace_event(
             "open_application",
             app=app,
             processes=len(pids),
+            main_hwnd=hwnd,
+            hwnd_visible=visible if hwnd is not None else None,
         )
-        if pids:
-            # 微信已在运行（可能藏在托盘）：只唤出已有 HWND，绝不再执行 exe。
-            await self._emit("微信进程在运行，正在唤出已有窗口…")
-            hwnd, visible = wechat_window_state()
+        if hwnd is not None:
+            # 微信确实有窗口（可能藏在托盘）：只唤出已有 HWND，绝不再执行 exe。
+            await self._emit("微信已在托盘运行，正在唤出已有窗口…")
             self._trace_event(
                 "tray_state",
                 hwnd=hwnd,
@@ -918,10 +951,11 @@ class WechatComputerUseAgent:
                         {
                             "ok": False,
                             "error": (
-                                "微信进程在运行，但自动唤出窗口失败。"
-                                "不要重新启动微信（会同时打开第二个无法登录的微信窗口）。"
-                                "请让家人点一下系统托盘里的微信图标后重试。"
+                                "微信窗口在系统托盘里，但自动唤出失败。"
+                                "不要重复启动微信；请让家人点一下系统托盘里的"
+                                "微信图标后重试。"
                             ),
+                            "tray_window": {"hwnd": hwnd, "visible": visible},
                             "windows": self._window_payloads(),
                             "processes": _wechat_processes(),
                         }
@@ -931,22 +965,50 @@ class WechatComputerUseAgent:
                 _json(
                     {
                         "ok": True,
-                        "note": f"已唤出微信已有窗口（{method}），没有启动第二个微信",
+                        "note": f"已唤出微信已有窗口（{method}）",
                         "wake_method": method,
+                        "tray_window": {"hwnd": hwnd, "visible": visible},
                         "windows": self._window_payloads(),
                         "processes": _wechat_processes(),
                     }
                 )
             )
 
-        # 只有 psutil 完全找不到微信进程时才启动第一个实例。
-        await self._emit("微信没有运行，正在启动微信…")
-        exe = await find_wechat_executable(self.skill)
-        self._trace_event("cold_start", exe=exe)
+        if pids:
+            # 有微信进程但没有任何窗口：可能是刚启动还在加载，也可能是
+            # 退出微信后残留的无窗口进程。先短暂等待，等不到就启动微信。
+            await self._emit("检测到微信后台进程但没有窗口，正在确认状态…")
+            window = await self._wait_for_wechat_window(2.0)
+            if window is not None:
+                await asyncio.sleep(1.2)
+                await self._refresh_windows()
+                return _ToolResult(
+                    _json(
+                        {
+                            "ok": True,
+                            "note": "微信窗口刚刚就绪，无需启动",
+                            "windows": self._window_payloads(),
+                            "processes": _wechat_processes(),
+                        }
+                    )
+                )
+            self._trace_event("windowless_process", processes=len(pids))
+            await self._emit("微信没有可用窗口，正在启动微信…")
+        else:
+            await self._emit("微信没有运行，正在启动微信…")
+
+        # 微信是单实例程序：即使残留了无窗口进程，再次执行 exe 也只会
+        # 唤出已有实例或立即退出，不会出现第二个可登录窗口。
+        exe = _running_wechat_exe() or await find_wechat_executable(self.skill)
+        self._trace_event(
+            "cold_start", exe=exe, existing_processes=len(pids)
+        )
         launched = False
         window = None
         if exe:
-            launched = launch_wechat_cold(exe)
+            launched = launch_wechat_cold(
+                exe, allow_existing_process=bool(pids)
+            )
             self._trace_event("cold_launch", exe=exe, launched=launched)
             if launched:
                 window = await self._wait_for_wechat_window(15.0)
@@ -967,23 +1029,42 @@ class WechatComputerUseAgent:
         if window is not None:
             await asyncio.sleep(1.2)
         await self._refresh_windows()
+        if window is None:
+            if pids:
+                error = (
+                    "检测到微信后台进程但没有窗口，自动启动微信后窗口仍未出现。"
+                    "请让家人手动打开电脑微信（如果仍然没有窗口，先在任务管理器"
+                    "结束 Weixin.exe）后再试一次。"
+                )
+            elif launched:
+                error = (
+                    "微信已经启动，但窗口没有出现；可能仍在加载或需要在手机上"
+                    "扫码登录。请确认微信登录后再点一次“开始读取”。"
+                )
+            else:
+                error = (
+                    "没有找到微信，已自动尝试启动但没有等到窗口。"
+                    "请确认电脑已安装微信并已登录，然后再试一次。"
+                )
+            return _ToolResult(
+                _json(
+                    {
+                        "ok": False,
+                        "error": error,
+                        "windows": self._window_payloads(),
+                        "processes": _wechat_processes(),
+                    }
+                )
+            )
         return _ToolResult(
             _json(
                 {
-                    "ok": window is not None or launched,
+                    "ok": True,
                     "launched": launched,
                     "exe": exe,
+                    "wake_method": "cold_launch" if launched else "open_application",
                     "windows": self._window_payloads(),
                     "processes": _wechat_processes(),
-                    "hint": (
-                        "微信已启动，但窗口还没出现；可能仍在加载或需要扫码登录。"
-                        if launched and window is None
-                        else (
-                            "没有找到微信安装路径，也没有启动成功。"
-                            if not launched
-                            else ""
-                        )
-                    ),
                 }
             )
         )

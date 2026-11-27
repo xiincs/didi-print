@@ -506,6 +506,66 @@ async def test_ensure_window_launches_when_wechat_missing(
     assert opened and opened[0]["bundle_id"] == "Weixin.exe"
 
 
+async def test_ensure_window_starts_wechat_when_process_has_no_window(
+    settings, monkeypatch, tmp_path
+) -> None:
+    # 回归：退出微信后残留无窗口的 Weixin.exe，不能误判为“在托盘”而拒绝启动。
+    exe = tmp_path / "Weixin.exe"
+    exe.write_bytes(b"")
+    reader = WechatDesktopReader(settings)
+    fake = _FakeSkill([])
+    monkeypatch.setattr(wechat_module, "_wechat_pids", lambda: {123})
+    monkeypatch.setattr(wechat_module, "wechat_window_state", lambda: (None, False))
+    monkeypatch.setattr(wechat_module, "_running_wechat_exe", lambda: str(exe))
+    launched: list[tuple[str, bool]] = []
+
+    def fake_launch(path: str, *, allow_existing_process: bool = False) -> bool:
+        launched.append((path, allow_existing_process))
+        fake.visible_wechat()
+        return True
+
+    monkeypatch.setattr(wechat_module, "launch_wechat_cold", fake_launch)
+
+    main, restored = await reader._ensure_wechat_window(fake, [])
+
+    assert restored is True
+    assert main.window_id == 1
+    assert launched == [(str(exe), True)]
+
+
+async def test_ensure_window_only_wakes_existing_tray_window(
+    settings, monkeypatch, tmp_path
+) -> None:
+    exe = tmp_path / "Weixin.exe"
+    exe.write_bytes(b"")
+    reader = WechatDesktopReader(settings)
+    fake = _FakeSkill([])
+    monkeypatch.setattr(wechat_module, "_wechat_pids", lambda: {123})
+    monkeypatch.setattr(wechat_module, "wechat_window_state", lambda: (999, False))
+    monkeypatch.setattr(wechat_module, "restore_wechat_window", lambda: None)
+    launched: list[str] = []
+    monkeypatch.setattr(
+        wechat_module,
+        "launch_wechat_cold",
+        lambda path, **_kwargs: launched.append(path) or False,
+    )
+
+    async def key_restores(name, arguments=None, **_kwargs):
+        fake.calls.append((name, arguments or {}))
+        if name == "key":
+            fake.visible_wechat()
+        return "", []
+
+    fake.call = key_restores
+
+    main, restored = await reader._ensure_wechat_window(fake, [])
+
+    assert restored is True
+    assert main.window_id == 1
+    assert launched == []
+    assert any(name == "key" for name, _ in fake.calls)
+
+
 async def test_reach_file_helper_clicks_conversation_without_enter(
     settings, monkeypatch, tmp_path
 ) -> None:
@@ -590,6 +650,23 @@ def test_launch_wechat_cold_never_launches_when_process_exists(
 
     assert launch_wechat_cold(str(exe)) is False
     assert launched == []
+
+
+def test_launch_wechat_cold_can_restart_windowless_process(
+    monkeypatch, tmp_path
+) -> None:
+    # 退出微信后可能残留无窗口的 Weixin.exe；微信是单实例程序，
+    # 重新执行 exe 只会唤醒已有实例，不会打开第二个登录窗口。
+    exe = tmp_path / "Weixin.exe"
+    exe.write_bytes(b"")
+    launched = []
+    monkeypatch.setattr(wechat_module, "_wechat_pids", lambda: {123})
+    monkeypatch.setattr(
+        wechat_module.os, "startfile", lambda path: launched.append(path)
+    )
+
+    assert launch_wechat_cold(str(exe), allow_existing_process=True) is True
+    assert launched == [str(exe)]
 
 
 def test_launch_wechat_cold_starts_when_no_process(

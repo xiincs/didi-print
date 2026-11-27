@@ -305,7 +305,7 @@ Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
 - [ ] 手机或局域网地址访问 `/content` 不显示该按钮；直接请求接口返回 403
 - [ ] 微信最小化到托盘时点「开始读取」：LLM Agent 自己观察窗口列表，决定恢复/启动微信、进入「文件传输助手」、右键最后一条并点“复制”；登录页会提示扫码；结束后鼠标位置与前台窗口恢复
 - [ ] DeepSeek 余额/网络正常时，Agent 全程无需家人操作；余额不足/断网时自动回退本地步骤，并给出真实原因
-- [ ] 微信只在系统托盘、桌面上没有窗口时：Agent 通过 psutil 看到 Weixin.exe 进程，优先发微信自己的 `Ctrl+Alt+W` 恢复；失败再用 pywin32 `ShowWindowAsync` 唤出已有窗口；**绝不重新执行 exe**（避免第二个无法登录的微信窗口）；界面实时显示每一步进度和已等待秒数
+- [ ] 微信只在系统托盘、桌面上没有窗口时：Agent 必须枚举到微信主窗口 HWND 才判定“在托盘”，优先发微信自己的 `Ctrl+Alt+W` 恢复；失败再用 pywin32 `ShowWindowAsync` 唤出已有窗口，绝不执行 exe。若只有 Weixin.exe 进程、没有任何窗口（退出后的残留进程），按“未运行”处理并自动启动微信（单实例，不会出现第二个可登录窗口）；界面实时显示每一步进度和已等待秒数
 - [ ] 读取期间界面不再像卡死：WebSocket 推送 `wechat.capture.progress`，显示“正在查看微信窗口/唤醒微信/识别文字/右键/复制/生成预览”
 - [ ] 内置 skill 已安装：`vendor/desktop-skill/node_modules/@zavora-ai/computer-use-mcp` 存在；开发机执行过 `npm run prepare:desktop-skill`
 - [ ] 对照日志确认桌面动作来自 MCP skill（`app.desktop.wechat_text` 只做编排），不是 pywin32 自带点击

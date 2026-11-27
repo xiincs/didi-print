@@ -91,6 +91,26 @@ class _FakeSkill:
         return base64.b64encode(buffer.getvalue()).decode(), "image/png"
 
 
+class _WindowlessSkill(_FakeSkill):
+    """一开始没有微信窗口；open_application/launch 后窗口出现。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.windows: list[dict] = []
+
+    async def text(self, name: str, arguments=None, **_kwargs):
+        if name == "list_windows":
+            self.calls.append((name, arguments or {}))
+            return json.dumps({"windows": self.windows})
+        return await super().text(name, arguments, **_kwargs)
+
+    async def call(self, name: str, arguments=None, **_kwargs):
+        self.calls.append((name, arguments or {}))
+        if name == "open_application":
+            self.windows = [_WINDOW]
+        return "", []
+
+
 async def test_agent_finishes_with_fresh_clipboard(settings, monkeypatch) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     settings.agent.enabled = True
@@ -162,3 +182,112 @@ async def test_agent_rejects_unsafe_tools(settings, monkeypatch) -> None:
 
     not_wechat = await agent._tool_click({"x": 10, "y": 10, "button": "left"})
     assert json.loads(not_wechat.text)["ok"] is False
+
+
+async def test_list_windows_distinguishes_windowless_process(
+    settings, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    settings.agent.enabled = True
+    skill = _WindowlessSkill()
+    agent = WechatComputerUseAgent(settings, skill, client=_FakeClient([]))
+    agent._screen = (1920, 1080)
+    monkeypatch.setattr(
+        agent_module,
+        "_wechat_processes",
+        lambda: [{"pid": 1, "name": "Weixin.exe"}],
+    )
+    monkeypatch.setattr(agent_module, "wechat_window_state", lambda: (None, False))
+
+    result = await agent._tool_list_windows({})
+    payload = json.loads(result.text)
+
+    assert payload["tray_window"] is None
+    assert "没有任何微信窗口" in payload["hint"]
+    assert "启动微信" in payload["hint"]
+
+
+async def test_list_windows_reports_real_tray_window(settings, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    settings.agent.enabled = True
+    skill = _WindowlessSkill()
+    agent = WechatComputerUseAgent(settings, skill, client=_FakeClient([]))
+    agent._screen = (1920, 1080)
+    monkeypatch.setattr(
+        agent_module,
+        "_wechat_processes",
+        lambda: [{"pid": 1, "name": "Weixin.exe"}],
+    )
+    monkeypatch.setattr(agent_module, "wechat_window_state", lambda: (99, False))
+
+    result = await agent._tool_list_windows({})
+    payload = json.loads(result.text)
+
+    assert payload["tray_window"] == {"hwnd": 99, "visible": False}
+    assert "系统托盘" in payload["hint"]
+
+
+async def test_open_application_starts_wechat_when_process_has_no_window(
+    settings, monkeypatch
+) -> None:
+    # 回归：进程在、但没有窗口时不能只“唤出”，必须尝试启动微信。
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    settings.agent.enabled = True
+    skill = _WindowlessSkill()
+    agent = WechatComputerUseAgent(settings, skill, client=_FakeClient([]))
+    monkeypatch.setattr(agent_module, "_wechat_pids", lambda: {123})
+    monkeypatch.setattr(agent_module, "wechat_window_state", lambda: (None, False))
+    monkeypatch.setattr(agent_module, "_running_wechat_exe", lambda: "")
+
+    async def fake_find(_skill):
+        return "C:/Weixin/Weixin.exe"
+
+    monkeypatch.setattr(agent_module, "find_wechat_executable", fake_find)
+    launched: list[tuple[str, bool]] = []
+
+    def fake_launch(exe: str, *, allow_existing_process: bool = False) -> bool:
+        launched.append((exe, allow_existing_process))
+        skill.windows = [_WINDOW]
+        return True
+
+    monkeypatch.setattr(agent_module, "launch_wechat_cold", fake_launch)
+
+    result = await agent._tool_open_application({"app": "微信"})
+    payload = json.loads(result.text)
+
+    assert payload["ok"] is True
+    assert payload["launched"] is True
+    assert launched == [("C:/Weixin/Weixin.exe", True)]
+
+
+async def test_open_application_only_wakes_real_tray_window(
+    settings, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    settings.agent.enabled = True
+    skill = _WindowlessSkill()
+    agent = WechatComputerUseAgent(settings, skill, client=_FakeClient([]))
+    monkeypatch.setattr(agent_module, "_wechat_pids", lambda: {123})
+    monkeypatch.setattr(agent_module, "wechat_window_state", lambda: (99, False))
+    monkeypatch.setattr(agent_module, "restore_wechat_window", lambda: None)
+    launched: list[str] = []
+    monkeypatch.setattr(
+        agent_module,
+        "launch_wechat_cold",
+        lambda exe, **_kwargs: launched.append(exe) or False,
+    )
+
+    async def key_restores(name, arguments=None, **_kwargs):
+        skill.calls.append((name, arguments or {}))
+        if name == "key":
+            skill.windows = [_WINDOW]
+        return "", []
+
+    skill.call = key_restores
+
+    result = await agent._tool_open_application({"app": "微信"})
+    payload = json.loads(result.text)
+
+    assert payload["ok"] is True
+    assert payload["wake_method"] == "hotkey"
+    assert launched == []
