@@ -186,6 +186,23 @@ def test_print_uses_agent_plan(settings, tmp_path) -> None:
             assert printed.page_count == 2
 
 
+def test_pending_report_does_not_look_finished(settings, tmp_path) -> None:
+    source = _spread(tmp_path / "spread.jpg")
+
+    with TestClient(create_app(settings)) as client:
+        runtime = client.app.state.runtime
+        record = runtime.ingest_service.ingest(source).record
+        _apply_ai(runtime, record.id, status="optimizing")
+        runtime.image_review.is_pending = lambda item: True
+
+        report = client.get(f"/api/files/{record.id}/image-report").json()
+        assert report["ai_pending"] is True
+        assert report["analyzed"] is True
+        assert any(
+            issue["code"] == "ai_pending" for issue in report["issues"]
+        ), report["issues"]
+
+
 def test_print_pending_requires_user_choice(settings, tmp_path) -> None:
     source = _spread(tmp_path / "spread.jpg")
 

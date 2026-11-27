@@ -407,6 +407,15 @@ function markFailed(fileId: string): void {
                         {{ issue.message }}
                       </p>
                     </template>
+                    <p v-else-if="reports[file.id].ai_pending" class="issue">
+                      AI 正在识别/整理图片，完成后会自动更新预览和页数。
+                    </p>
+                    <p v-else-if="!reports[file.id].analyzed" class="issue">
+                      AI 还没有给出结果，请稍后再看看。
+                    </p>
+                    <p v-else-if="reports[file.id].verdict === 'other'" class="issue">
+                      非学习内容，默认收起；如果确实需要打印，可以手动选择。
+                    </p>
                     <p v-else class="issue ok">看起来没问题，可以直接打印。</p>
 
                     <div class="card-actions">

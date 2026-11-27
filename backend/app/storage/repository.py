@@ -365,7 +365,7 @@ class ChatRepository:
 
 
 class PreferenceRepository:
-    """按 actor/key 存放少量 JSON 偏好（如微信图片接收名单）。"""
+    """按 actor/key 存放少量 JSON 偏好（如定制打印提示词）。"""
 
     def __init__(self, db: Database) -> None:
         self.db = db

@@ -354,6 +354,7 @@ def _build_image_report(
     ai = ImageAIResult.from_meta(record.meta)
     effective = resolve_effective_plan(record.meta)
     review_enabled = runtime.image_review.enabled
+    pending = runtime.image_review.is_pending(record)
 
     issues: list[ImageIssueOut] = []
     if ai is None:
@@ -408,6 +409,16 @@ def _build_image_report(
                     message=ai.error or "AI 整理失败，将按原图打印。",
                 )
             )
+        # queued/reviewing/optimizing 且暂时没有质量提示时，明确显示“还在整理”，
+        # 避免前端把“没有问题”误显示成可以直接打印。
+        if pending and not issues:
+            issues.append(
+                ImageIssueOut(
+                    code="ai_pending",
+                    severity="notice",
+                    message="AI 正在识别/整理图片，完成后会自动更新预览和页数。",
+                )
+            )
 
     status = ai.status if ai is not None else (
         "queued" if review_enabled else "skipped"
@@ -460,7 +471,7 @@ def _build_image_report(
         reason=ai.reason if ai is not None else "",
         summary=summary,
         warnings=list(ai.warnings) if ai is not None else [],
-        ai_pending=runtime.image_review.is_pending(record),
+        ai_pending=pending,
         hidden=bool(ai is not None and ai.hidden),
     )
 

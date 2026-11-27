@@ -47,13 +47,16 @@ class _FakeClient:
         self.chat = SimpleNamespace(completions=_FakeCompletions(responses))
 
 
-def _image(path: Path) -> Path:
-    image = Image.new("RGB", (900, 1200), (40, 42, 48))
+def _image(path: Path, *, size: tuple[int, int] = (900, 1200)) -> Path:
+    width, height = size
+    image = Image.new("RGB", (width, height), (40, 42, 48))
     draw = ImageDraw.Draw(image)
-    draw.rectangle((60, 80, 840, 1120), fill=(250, 250, 248))
+    draw.rectangle(
+        (60, 80, width - 60, height - 80), fill=(250, 250, 248)
+    )
     for index in range(8):
         y = 160 + index * 110
-        draw.rectangle((140, y, 760, y + 22), fill=(25, 25, 28))
+        draw.rectangle((140, y, width - 140, y + 22), fill=(25, 25, 28))
     image.save(path, quality=92)
     return path
 
@@ -116,7 +119,7 @@ async def test_other_image_is_rejected_without_edits(
 
 async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    path = _image(tmp_path / "homework.jpg")
+    path = _image(tmp_path / "homework.jpg", size=(1600, 2000))
     client = _FakeClient(
         [
             _response(
@@ -141,6 +144,40 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.summary == "增强对比度"
 
 
+async def test_low_res_image_rejects_white_background_and_clamps(
+    settings, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "low-res.jpg")  # 900x1200，长边 < 1500
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_enhance",
+                    {"contrast": 1.4, "sharpness": 1.5, "white_background": True},
+                )
+            ),
+            _response(
+                _Call("set_enhance", {"contrast": 1.4, "sharpness": 1.5})
+            ),
+            _response(_Call("finish", {"summary": "轻度增强"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "low-res.jpg"
+    )
+    assert result.status == "ready"
+    assert result.plan.enhance.white_background is False
+    assert result.plan.enhance.contrast <= 1.1
+    assert result.plan.enhance.sharpness <= 1.1
+
+
 async def test_crop_requires_verify_before_finish(
     settings, tmp_path, monkeypatch
 ) -> None:
@@ -162,6 +199,7 @@ async def test_crop_requires_verify_before_finish(
             ),
             _response(_Call("finish", {"summary": "裁边"})),
             _response(_Call("verify_crop", {})),
+            _response(_Call("show_crop", {})),
             _response(_Call("finish", {"summary": "裁边并确认"})),
         ]
     )
@@ -170,7 +208,7 @@ async def test_crop_requires_verify_before_finish(
     )
     assert result.status == "ready"
     assert result.plan.crop.mode == "rect"
-    assert result.steps == 5
+    assert result.steps == 6
 
 
 async def test_tool_before_classify_is_rejected(

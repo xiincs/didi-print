@@ -392,8 +392,8 @@ def _normalize_document(image: Image.Image, *, force: bool = False) -> Image.Ima
     ) < 0.5:
         return _enhance_photo(image)
 
-    # 低配电脑：缩到约 520px 估背景，再放大；中值滤波去掉横线和笔画。
-    scale = min(1.0, 520.0 / max(height, width))
+    # 缩到约 900px 估背景，再放大；比旧版 520px 保留更多细笔画和文字边缘。
+    scale = min(1.0, 900.0 / max(height, width))
     if scale < 1.0:
         small = cv2.resize(
             gray,
@@ -415,10 +415,8 @@ def _normalize_document(image: Image.Image, *, force: bool = False) -> Image.Ima
     low, high, gamma = 0.55, 0.88, 1.35
     level = np.clip((ratio - low) / (high - low), 0.0, 1.0)
     level = np.power(level, gamma)
-    cleaned = (level * 255.0).astype("uint8")
-    # 轻微去斑，保留笔画边缘。
-    cleaned = cv2.medianBlur(cleaned, 3)
-    return Image.fromarray(cleaned)
+    # 不再做 3x3 中值去斑：微信压缩图/低分辨率文字会被它糊掉边缘。
+    return Image.fromarray((level * 255.0).astype("uint8"))
 
 
 def _enhance_photo(image: Image.Image) -> Image.Image:

@@ -15,8 +15,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageEnhance
 
-from app.imagepipe.adjust import _normalize_document, _warp_page
-from app.imagepipe.analysis import PageQuad
+from app.imagepipe.adjust import _enhance_photo, _normalize_document, _warp_page
+from app.imagepipe.analysis import PageQuad, _frame_paper_ratio
 from app.imagepipe.edit_plan import EditPlan, corners_bbox
 from app.imagepipe.enhance import open_image, resize_long_edge
 
@@ -151,23 +151,50 @@ def _deshadow(image: Image.Image) -> Image.Image:
         background, (width, height), interpolation=cv2.INTER_CUBIC
     )
     ratio = gray.astype("float32") / np.maximum(background.astype("float32"), 1.0)
-    corrected = np.clip(ratio * 220.0, 0.0, 255.0).astype("uint8")
-    return Image.fromarray(corrected)
+    corrected = np.clip(ratio * 220.0, 0.0, 255.0)
+    # 与原始灰度混合，减少文字边缘的光晕/双影；低分辨率图尤其明显。
+    blended = np.clip(
+        corrected * 0.7 + gray.astype("float32") * 0.3, 0.0, 255.0
+    )
+    return Image.fromarray(blended.astype("uint8"))
 
 
-def _enhance_page(image: Image.Image, plan: EditPlan) -> Image.Image:
+def paper_border_ratio(image: Image.Image) -> float:
+    """四边“像纸”的最低比例；用于白底处理前的安全判断。"""
+    if cv2 is None or np is None:  # pragma: no cover
+        return 1.0
+    array = np.asarray(image.convert("RGB"))
+    gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(array, cv2.COLOR_RGB2HSV)
+    return float(_frame_paper_ratio(gray, hsv))
+
+
+def _enhance_page(
+    image: Image.Image, plan: EditPlan, *, low_res: bool = False
+) -> Image.Image:
     enhance = plan.enhance
     page = image
     if enhance.white_background:
-        page = _normalize_document(page, force=True)
+        if low_res or paper_border_ratio(page) < 0.45:
+            # 低分辨率/微信压缩图或边缘不是纸面时，强行白底会把文字边缘压糊、
+            # 把背景压黑。退化为轻度增强，保留原始笔画。
+            page = _enhance_photo(page)
+        else:
+            page = _normalize_document(page, force=True)
     elif enhance.deshadow:
-        page = _deshadow(page)
-    if abs(enhance.brightness - 1.0) > 0.01:
-        page = ImageEnhance.Brightness(page).enhance(enhance.brightness)
-    if abs(enhance.contrast - 1.0) > 0.01:
-        page = ImageEnhance.Contrast(page).enhance(enhance.contrast)
-    if abs(enhance.sharpness - 1.0) > 0.01:
-        page = ImageEnhance.Sharpness(page).enhance(enhance.sharpness)
+        page = _enhance_photo(page) if low_res else _deshadow(page)
+    # 低分辨率图限制增强幅度，避免锐化/对比度把压缩噪点放大成光晕。
+    contrast = min(enhance.contrast, 1.1) if low_res else enhance.contrast
+    sharpness = min(enhance.sharpness, 1.1) if low_res else enhance.sharpness
+    brightness = (
+        max(0.95, min(1.08, enhance.brightness)) if low_res else enhance.brightness
+    )
+    if abs(brightness - 1.0) > 0.01:
+        page = ImageEnhance.Brightness(page).enhance(brightness)
+    if abs(contrast - 1.0) > 0.01:
+        page = ImageEnhance.Contrast(page).enhance(contrast)
+    if abs(sharpness - 1.0) > 0.01:
+        page = ImageEnhance.Sharpness(page).enhance(sharpness)
     return page
 
 
@@ -185,6 +212,7 @@ def render_plan(
     与旧的图片检查单保持一致；否则按 Agent 计划“先旋转、再裁剪”。
     """
     image = source.convert("RGB")
+    low_res = max(source.size) < 1500
 
     if manual_corners:
         try:
@@ -208,7 +236,7 @@ def render_plan(
     results: list[Image.Image] = []
     for page in pages:
         try:
-            page = _enhance_page(page, plan)
+            page = _enhance_page(page, plan, low_res=low_res)
         except Exception:
             logger.exception("图片增强失败，改用原图")
         if max_long_edge is not None:
@@ -324,6 +352,58 @@ def source_for_llm(path: Path, *, max_edge: int = 0) -> tuple[str, str]:
         image.close()
 
 
+def crop_overlay_image(
+    path: Path,
+    plan: EditPlan,
+    *,
+    max_edge: int = 1600,
+) -> Image.Image:
+    """原图叠加当前裁剪线 + 0.1 网格，供 Agent 校准四角。
+
+    坐标与 ``set_crop`` 一致：按当前旋转后的画面归一化 0~1。
+    """
+    source = _oriented_source(path, plan.rotation)
+    try:
+        if max(source.size) > max_edge:
+            scale = max_edge / max(source.size)
+            source = source.resize(
+                (
+                    max(1, int(source.width * scale)),
+                    max(1, int(source.height * scale)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+        canvas = source.convert("RGB")
+        draw = ImageDraw.Draw(canvas)
+        width, height = canvas.size
+        for index in range(1, 10):
+            x = int(width * index / 10)
+            y = int(height * index / 10)
+            draw.line((x, 0, x, height), fill=(205, 205, 205), width=1)
+            draw.line((0, y, width, y), fill=(205, 205, 205), width=1)
+        for index in range(11):
+            ratio = index / 10
+            x = min(width - 24, int(width * ratio) + 2)
+            y = min(height - 12, int(height * ratio) + 2)
+            draw.text((x, 2), f"{ratio:.1f}", fill=(120, 120, 120))
+            draw.text((2, y), f"{ratio:.1f}", fill=(120, 120, 120))
+        points = _plan_crop_points(plan)
+        if len(points) == 4:
+            pixels = [
+                (float(x) * width, float(y) * height) for x, y in points
+            ]
+            draw.line([*pixels, pixels[0]], fill=(230, 40, 30), width=4)
+            for px, py in pixels:
+                draw.ellipse(
+                    (px - 6, py - 6, px + 6, py + 6),
+                    outline=(230, 40, 30),
+                    width=3,
+                )
+        return canvas
+    finally:
+        source.close()
+
+
 def _oriented_source(path: Path, rotation: int) -> Image.Image:
     image = open_image(path)
     try:
@@ -395,7 +475,7 @@ def zoom_region(
     region: list[float],
     source: str = "original",
     page: int = 1,
-    max_px: int = 2048,
+    max_px: int = 0,
 ) -> tuple[str, str, dict[str, float]]:
     """从原图或当前渲染结果取一块 1:1 局部图，用于看小字/笔画。"""
     if len(region) != 4:
@@ -427,7 +507,8 @@ def zoom_region(
         )
         crop = image.crop(box).convert("RGB")
         try:
-            if max(crop.size) > max_px:
+            # 默认 0 = 不缩放；用户明确要求原图细节，只在调用方显式限制时缩放。
+            if max_px > 0 and max(crop.size) > max_px:
                 crop.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
             data, mime = encode_image(crop, format="JPEG", quality=95)
             meta = measure_image(crop)

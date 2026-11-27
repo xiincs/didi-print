@@ -132,11 +132,13 @@ class ImageSection(_Section):
     # 所有图片先由 DeepSeek 视觉 Agent 判断，再决定是否整理。
     # 发送原图（可通过 ai_max_image_edge 显式限制，默认 0 = 不缩放）。
     ai_review: bool = True
-    ai_timeout_seconds: float = Field(default=180, ge=10, le=600)
-    ai_max_steps: int = Field(default=14, ge=2, le=20)
+    ai_timeout_seconds: float = Field(default=210, ge=10, le=600)
+    ai_max_steps: int = Field(default=16, ge=2, le=20)
     ai_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
     ai_max_pages: int = Field(default=4, ge=1, le=4)
     ai_max_image_edge: int = Field(default=0, ge=0, le=8192)
+    # 同时整理几张图片；Agent 主要是网络等待，低配机建议 2~3。
+    ai_concurrency: int = Field(default=3, ge=1, le=6)
     # 以下字段是旧版本地规则流程的配置，保留用于兼容已有 config.yaml；
     # 新流程不使用它们做决策。
     auto_optimize: bool = True

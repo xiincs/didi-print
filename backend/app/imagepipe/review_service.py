@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import os
 import threading
@@ -43,7 +44,9 @@ class ImageReviewService:
         self.files = files
         self.on_updated = on_updated
         self._agent_factory = agent_factory
-        self._queue: asyncio.Queue[str] | None = None
+        # 优先级队列：新入库/用户重跑优先于启动时的旧图回填。
+        self._queue: asyncio.PriorityQueue[tuple[int, int, str]] | None = None
+        self._seq = itertools.count()
         self._workers: list[asyncio.Task[None]] = []
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pending: set[str] = set()
@@ -78,8 +81,10 @@ class ImageReviewService:
         except Exception:
             logger.warning("图片 Agent 客户端初始化失败，将在每次任务中重试", exc_info=True)
         self._loop = asyncio.get_running_loop()
-        self._queue = asyncio.Queue()
-        concurrency = max(1, min(2, self.settings.image.max_parallel))
+        self._queue = asyncio.PriorityQueue()
+        concurrency = max(
+            1, min(6, self.settings.image.ai_concurrency)
+        )
         for index in range(concurrency):
             self._workers.append(
                 asyncio.create_task(
@@ -88,8 +93,8 @@ class ImageReviewService:
             )
         ids = await asyncio.to_thread(self._scan_unfinished)
         for file_id in ids:
-            self._enqueue(file_id, force=False, mark=False)
-        logger.info("图片 AI 识别队列已启动，待处理 %d 张", len(ids))
+            self._enqueue(file_id, force=False, mark=False, priority=10)
+        logger.info("图片 AI 识别队列已启动，回填 %d 张", len(ids))
 
     async def stop(self) -> None:
         self._closed = True
@@ -106,10 +111,10 @@ class ImageReviewService:
         self._started = False
 
     def schedule(self, file_id: str, *, force: bool = False) -> None:
-        """入库/列表刷新时调用；线程安全。"""
+        """入库/列表刷新时调用；线程安全。新图片优先于启动回填。"""
         if not self.enabled or self._closed:
             return
-        self._enqueue(file_id, force=force, mark=True)
+        self._enqueue(file_id, force=force, mark=True, priority=0)
 
     async def rerun(self, file_id: str) -> bool:
         """用户点“AI 重新优化”：清掉旧计划并重新入队。"""
@@ -123,7 +128,7 @@ class ImageReviewService:
                 return False
         self.files.patch_meta(file_id, image_ai=ImageAIResult.new("queued").to_dict())
         self._notify(file_id)
-        self._enqueue(file_id, force=True, mark=False)
+        self._enqueue(file_id, force=True, mark=False, priority=0)
         return True
 
     # ------------------------------------------------------------ 查询
@@ -144,7 +149,9 @@ class ImageReviewService:
 
     # ------------------------------------------------------------ 队列
 
-    def _enqueue(self, file_id: str, *, force: bool, mark: bool) -> None:
+    def _enqueue(
+        self, file_id: str, *, force: bool, mark: bool, priority: int = 0
+    ) -> None:
         if not self.enabled or self._closed:
             return
         record = self.files.get(file_id)
@@ -173,19 +180,20 @@ class ImageReviewService:
                 file_id, image_ai=ImageAIResult.new("queued").to_dict()
             )
             self._notify(file_id)
+        item = (priority, next(self._seq), file_id)
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
         if running is loop:
-            queue.put_nowait(file_id)
+            queue.put_nowait(item)
         else:
-            loop.call_soon_threadsafe(queue.put_nowait, file_id)
+            loop.call_soon_threadsafe(queue.put_nowait, item)
 
     async def _worker(self, index: int) -> None:
         assert self._queue is not None
         while True:
-            file_id = await self._queue.get()
+            _priority, _seq, file_id = await self._queue.get()
             try:
                 await self._run(file_id)
             except asyncio.CancelledError:

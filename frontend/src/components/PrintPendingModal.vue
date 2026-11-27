@@ -38,12 +38,16 @@ const names = computed(() => {
             <LoadingSpinner :size="16" label="正在等待 AI 整理" />
             {{ store.pendingPrintProgress }}
           </p>
+          <p v-else-if="store.loading" class="pending-progress">
+            <LoadingSpinner :size="16" label="正在提交打印" />
+            正在提交打印…
+          </p>
 
           <footer class="pending-actions">
             <button
               type="button"
               class="pending-ghost"
-              :disabled="store.pendingPrintWaiting"
+              :disabled="store.pendingPrintWaiting || store.loading"
               @click="store.cancelPendingPrint()"
             >
               取消
@@ -51,7 +55,7 @@ const names = computed(() => {
             <button
               type="button"
               class="pending-ghost"
-              :disabled="store.pendingPrintWaiting"
+              :disabled="store.pendingPrintWaiting || store.loading"
               @click="store.retryPendingPrint(true)"
             >
               直接打印当前效果
@@ -59,7 +63,7 @@ const names = computed(() => {
             <button
               type="button"
               class="pending-primary"
-              :disabled="store.pendingPrintWaiting"
+              :disabled="store.pendingPrintWaiting || store.loading"
               @click="store.waitPendingPrint()"
             >
               等待优化

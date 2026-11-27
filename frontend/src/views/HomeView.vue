@@ -509,11 +509,17 @@ async function printCollection(ids: string[]): Promise<void> {
           <span class="action-icon">
             <AppIcon :name="ready ? 'check' : 'printer'" :size="28" />
           </span>
-          <div>
+          <div class="action-copy">
             <h2>{{ ready ? '准备就绪！' : '准备打印' }}</h2>
-            <p v-if="selectedImageInfo">
-              {{ selectedImageInfo.summary
-              }}<template v-if="selectedImageInfo.mode === 'auto'"> · A4 黑白</template>
+            <p
+              v-if="selectedImageInfo"
+              class="action-summary"
+              :title="`${selectedImageInfo.summary}${selectedImageInfo.mode === 'auto' ? ' · A4 黑白' : ''}`"
+            >
+              <span class="action-summary-text">{{ selectedImageInfo.summary }}</span>
+              <span v-if="selectedImageInfo.mode === 'auto'" class="action-summary-suffix">
+                · A4 黑白
+              </span>
             </p>
             <p v-else>{{ ready ? '点击后直接发送到打印机' : '选好文件和参数后，点这里开始打印' }}</p>
           </div>
@@ -929,6 +935,11 @@ async function printCollection(ids: string[]): Promise<void> {
   background: #22a866;
 }
 
+.action-copy {
+  flex: 1;
+  min-width: 0;
+}
+
 .action-head h2 {
   margin: 0;
   font-size: 20px;
@@ -939,6 +950,27 @@ async function printCollection(ids: string[]): Promise<void> {
   margin: 4px 0 0;
   font-size: 12.5px;
   color: #6f8aa6;
+  /* 这里只保留一行摘要，完整内容放在 title 里悬停查看。 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-summary {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.action-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-summary-suffix {
+  flex: none;
 }
 
 .warning-overlay {
