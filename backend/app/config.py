@@ -132,8 +132,8 @@ class ImageSection(_Section):
     # 所有图片先由 DeepSeek 视觉 Agent 判断，再决定是否整理。
     # 发送原图（可通过 ai_max_image_edge 显式限制，默认 0 = 不缩放）。
     ai_review: bool = True
-    ai_timeout_seconds: float = Field(default=210, ge=10, le=600)
-    ai_max_steps: int = Field(default=16, ge=2, le=20)
+    ai_timeout_seconds: float = Field(default=600, ge=10, le=900)
+    ai_max_steps: int = Field(default=60, ge=2, le=100)
     ai_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
     ai_max_pages: int = Field(default=4, ge=1, le=4)
     ai_max_image_edge: int = Field(default=0, ge=0, le=8192)

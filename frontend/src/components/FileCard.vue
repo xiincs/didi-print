@@ -31,45 +31,28 @@ const canShowThumbnail = computed(
   () => props.file.kind === 'image' && !imageFailed.value,
 );
 
+const aiWorking = computed(() => {
+  const image = props.file.image;
+  const status = image?.ai_status;
+  return (
+    props.file.kind === 'image' &&
+    image?.mode !== 'original' &&
+    (status === 'queued' || status === 'reviewing' || status === 'optimizing')
+  );
+});
+
+const aiWorkingText = computed(() =>
+  props.file.image?.ai_status === 'optimizing' ? 'AI 整理中' : 'AI 识别中',
+);
+
 const sizeText = computed(() => {
   const pages = props.file.pages ? `${props.file.pages} 页 · ` : '';
   return `${pages}${props.file.size_mb} MB`;
 });
 
-const aiLabel = computed(() => {
-  const image = props.file.image;
-  if (!image) {
-    return '';
-  }
-  if (image.hidden) {
-    return '非学习内容';
-  }
-  if (image.ai_status === 'queued' || image.ai_status === 'reviewing') {
-    return 'AI 识别中…';
-  }
-  if (image.ai_status === 'optimizing') {
-    return 'AI 整理中…';
-  }
-  if (image.ai_status === 'failed') {
-    return image.verdict ? 'AI 整理未完成' : 'AI 识别失败';
-  }
-  if (image.ai_status === 'skipped') {
-    return '按原图打印';
-  }
-  if (image.verdict === 'clean') {
-    return '无需优化';
-  }
-  if (image.verdict === 'printable') {
-    return 'AI 已整理';
-  }
-  if (image.verdict === 'unreadable') {
-    return '建议重拍';
-  }
-  if (image.verdict === 'uncertain') {
-    return '请确认';
-  }
-  return '';
-});
+const aiLabel = computed(() =>
+  props.file.image?.hidden ? '非学习内容' : '',
+);
 </script>
 
 <template>
@@ -91,13 +74,14 @@ const aiLabel = computed(() => {
     >
       !
     </span>
-    <span class="thumb">
+    <span class="thumb" :class="{ 'ai-working': aiWorking }">
       <img
         v-if="canShowThumbnail"
         :src="props.file.thumbnail_url"
         :alt="props.file.name"
         loading="lazy"
         class="thumbnail"
+        :class="{ 'thumbnail-busy': aiWorking }"
         @error="imageFailed = true"
       />
       <img
@@ -107,6 +91,13 @@ const aiLabel = computed(() => {
         class="kind-icon"
       />
       <span v-else class="file-badge">文件</span>
+      <span v-if="aiWorking" class="ai-skeleton" aria-hidden="true">
+        <span class="ai-shimmer"></span>
+        <span class="ai-pill">
+          <span class="ai-pulse"></span>
+          {{ aiWorkingText }}
+        </span>
+      </span>
     </span>
     <span class="name" :title="props.file.name">{{ props.file.name }}</span>
     <span v-if="aiLabel" class="ai-meta">{{ aiLabel }}</span>
@@ -195,6 +186,7 @@ const aiLabel = computed(() => {
 }
 
 .thumb {
+  position: relative;
   flex: 1;
   min-height: 70px;
   border-radius: 6px;
@@ -208,6 +200,94 @@ const aiLabel = computed(() => {
   height: 100%;
   object-fit: cover;
   border-radius: 6px;
+  transition: filter 0.25s ease, opacity 0.25s ease;
+}
+
+.thumbnail-busy {
+  filter: blur(1.5px) saturate(0.75);
+  opacity: 0.55;
+}
+
+.ai-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(
+    135deg,
+    rgba(244, 249, 255, 0.62),
+    rgba(230, 240, 252, 0.45)
+  );
+  pointer-events: none;
+}
+
+.ai-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    rgba(255, 255, 255, 0.8) 50%,
+    transparent 75%
+  );
+  transform: translateX(-120%);
+  animation: ai-card-shimmer 1.7s ease-in-out infinite;
+}
+
+.ai-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #2f6fd0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(47, 124, 246, 0.18);
+}
+
+.ai-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2f7cf6;
+  animation: ai-card-pulse 1.2s ease-out infinite;
+}
+
+@keyframes ai-card-shimmer {
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@keyframes ai-card-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(47, 124, 246, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-shimmer {
+    animation: none;
+    opacity: 0.35;
+  }
+
+  .ai-pulse {
+    animation: none;
+  }
 }
 
 .kind-icon {

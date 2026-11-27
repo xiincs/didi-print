@@ -56,6 +56,23 @@ watch(
   },
 );
 
+// 后台 AI 每次保存草稿/最终结果都会更新 revision；弹窗打开时跟着刷新，
+// 但不打断正在进行的保存或手动四角编辑。
+watch(
+  () =>
+    props.files
+      .map(
+        (file) =>
+          `${file.id}:${file.image?.revision ?? ''}:${file.image?.ai_status ?? ''}`,
+      )
+      .join('|'),
+  () => {
+    if (props.open && !saving.value && !cornerFile.value) {
+      void load();
+    }
+  },
+);
+
 onBeforeUnmount(() => {
   if (locksBody()) {
     document.body.style.overflow = '';
@@ -442,7 +459,8 @@ function markFailed(fileId: string): void {
                       <template
                         v-if="
                           reports[file.id].mode === 'auto' &&
-                          canManualAdjust(reports[file.id])
+                          canManualAdjust(reports[file.id]) &&
+                          !reports[file.id].ai_pending
                         "
                       >
                         <button

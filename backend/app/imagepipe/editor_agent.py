@@ -45,11 +45,12 @@ from app.imagepipe.enhance import open_image
 logger = logging.getLogger(__name__)
 
 # 防止模型把预算耗在“反复放大看角”上：查看类工具有硬上限。
-_MAX_ZOOM_CALLS = 4
+_MAX_ZOOM_CALLS = 6
 _MAX_INSPECT_CALLS = 3
 _MAX_DETECT_CALLS = 2
 _MAX_SHOW_CROP_CALLS = 3
-_MAX_CROP_CHANGES = 5
+_MAX_CROP_CHANGES = 8
+_MAX_RECT_CROPS = 1
 _READ_ONLY_TOOLS = {"zoom", "inspect", "detect_page", "show_crop"}
 
 
@@ -79,18 +80,26 @@ classify 的 reason 用一句中文说明；confidence 0~1。classify 之前不�
 如果 printable，按下面的顺序整理：
 1. 方向：文字应该是正的。需要时 set_rotation（0/90/180/270），微调用 set_deskew。
 2. 裁剪：先用 detect_page 拿候选四角（只是候选，必须自己看图确认），或直接
-   set_crop。矩形只适合粗定位；如果纸张是斜的/有透视，必须再用 set_crop(quad)
-   沿纸边重设四角，不要停在矩形。只要用了裁剪，finish 前必须调用 verify_crop
+   set_crop。矩形只允许一次粗定位；之后必须改用 set_crop(quad) 沿纸边/文字行
+   重设四角，不要反复调矩形。只要用了裁剪，finish 前必须调用 verify_crop
    和 show_crop：verify_crop 看原图分辨率的四角局部图，show_crop 看整页红线
    + 0.1 网格。对照纸边确认四角贴住、没有切字；不准就再 set_crop，再看一次。
-   宁可多留白，不可切内容。裁剪最多调整 5 次；确定后不要反复微调。
+   四角验收不只看有没有切字，还要看方向：四边形的上边/下边应与文字行平行
+   （文字行向右下倾斜时，右上角相应下移，上边也向右下倾斜；反之亦然）；
+   左右边沿文字列/纸边。show_crop 的整页红线和 0.1 网格就是用来校这个的。
+   宁可多留白，不可切内容。裁剪最多调整 8 次；确定后不要反复微调。
+   所有预览（inspect/zoom/show_crop/verify_crop）都是当前旋转后的画面，
+   set_crop 的坐标也与它们一致；用 zoom 看纸边时按这个方向理解区域。
 3. 拆页：只有确实拍到多页时才 set_split；支持 2~4 页、左右/上下/网格。
    拆完检查每一页是否完整。拆页后不要再改旋转/裁剪（裁剪会保留拆页，
    但最好一次定好）。
-4. 增强：set_enhance 调整对比度/锐度/亮度；确有灰底/阴影时才用
-   white_background/deshadow。white_background 只在裁剪后四边都是纸面时使用；
-   边缘有桌面/彩色背景/阴影会被工具拒绝，先裁剪。看到黑块、文字被吃掉、
-   背景噪声或文字边缘发糊，就撤销/调小。低分辨率/微信压缩图优先轻度增强。
+4. 增强：纸面照片（printable）默认就要做增强，不要只裁剪就结束。先裁剪到
+   纸边，再 set_enhance(white_background=true, deshadow=true,
+   contrast≈1.15, sharpness≈1.1)；白底后背景应干净发白，文字清晰。原图本来
+   就很干净时可以只做 deshadow 或轻度对比度。white_background 只在裁剪后
+   四边都是纸面时使用；边缘有桌面/彩色背景/阴影会被工具拒绝，先裁剪。
+   低分辨率/微信压缩图也可以白底/去阴影（不处理打印会发灰），但锐度不要
+   超过 1.2。看到黑块、文字被吃掉、背景噪声或文字边缘发糊，就撤销/调小。
 5. finish 前最后检查：如果画面里仍有左右并排或上下并排的多页，必须拆页；
    如果有文字被裁掉，退回裁剪步骤。满意后调用 finish。summary 用简短中文
    列出你做的事，warnings 给家人看。
@@ -101,8 +110,8 @@ classify 的 reason 用一句中文说明；confidence 0~1。classify 之前不�
   改成 quad 精确四角；不要停在矩形，也不要先用 zoom 探索。
 - 每 2 步必须产生一个实际修改（set_crop/set_split/set_enhance 等）或 finish；
   不要连续只调用 inspect/zoom/detect_page。
-- 原图长边小于 1500px（微信压缩图/低分辨率）：不要用 white_background/
-  deshadow/强锐化，只允许轻微对比度（≤1.1）或保持原图；否则文字边缘会更糊。
+- 原图长边小于 1500px（微信压缩图/低分辨率）也要做白底/去阴影，这类图
+  不处理打印会发灰；锐度控制在 1.2 以内，增强后看预览，字边发糊就调小。
 
 判断原则：
 - 保留原内容：不重排、不生成、不补全、不擦除手写；只做方向/裁剪/拆页/增强。
@@ -179,9 +188,10 @@ _TOOLS = [
     ),
     _tool(
         "zoom",
-        "放大查看局部：region=[左,上,右,下] 归一化坐标；source=original 看原图，"
-        "source=current 看当前渲染结果；page 从 1 开始。最多 4 次；只用于看不清"
-        "的小字/笔画，不要为了找纸边逐个角放大。",
+        "放大查看局部：region=[左,上,右,下]，按当前画面（已按 rotation 旋转）"
+        "归一化；source=original 看未裁剪/未增强但方向一致的整幅画面，"
+        "source=current 看当前渲染结果（可能已裁剪，坐标相对该结果页）；"
+        "page 从 1 开始。最多 6 次；用于核对纸边/四角和看不清的小字。",
         {
             "region": {
                 "type": "array",
@@ -202,10 +212,12 @@ _TOOLS = [
     ),
     _tool(
         "set_crop",
-        "设置裁剪。mode=rect 用 box=[左,上,右,下]；mode=quad 用 corners=[[x,y]×4]"
+        "设置裁剪。坐标按当前画面（已按 rotation 旋转）归一化：mode=rect 用 "
+        "box=[左,上,右,下]；mode=quad 用 corners=[[x,y]×4]"
         "（左上、右上、右下、左下）；mode=none 取消裁剪。裁剪面积不得小于 15%。"
-        "倾斜纸面用 quad 沿纸边；矩形只做粗裁。裁剪最多调整 5 次；"
-        "确定后调用 verify_crop 和 show_crop，确认四角后 finish。",
+        "倾斜纸面用 quad 沿纸边，上/下边与文字行平行；矩形只允许一次粗定位，"
+        "之后必须用 quad，不要反复调矩形。裁剪最多调整 8 次；确定后调用 "
+        "verify_crop 和 show_crop，确认四角后 finish。",
         {
             "mode": {"type": "string", "enum": ["none", "rect", "quad"]},
             "box": {"type": "array", "items": {"type": "number"}},
@@ -239,9 +251,10 @@ _TOOLS = [
         "set_enhance",
         "调整增强参数：contrast 0.8~1.8、sharpness 0~2、brightness 0.8~1.2、"
         "white_background、deshadow。只传要改的字段，其余保持当前值。"
-        "white_background 只在裁剪后四边都是纸面时可用；边缘有桌面/彩色背景/阴影"
-        "会被拒绝，先 set_crop。低分辨率图（长边<1500px）禁止 white_background/"
-        "deshadow，contrast/sharpness 最多 1.1。",
+        "纸面照片默认应该白底/去阴影，否则打印会发灰。white_background 只在"
+        "裁剪后四边都是纸面时可用；边缘有桌面/彩色背景/阴影会被拒绝，"
+        "先 set_crop。低分辨率图（长边<1500px）也可以白底/去阴影，"
+        "但 contrast≤1.25、sharpness≤1.2。",
         {
             "contrast": {"type": "number"},
             "sharpness": {"type": "number"},
@@ -259,8 +272,8 @@ _TOOLS = [
     _tool(
         "show_crop",
         "查看整页原图上的当前裁剪线（红线）和 0.1 网格，用于校准四角：对照纸边"
-        "判断红线是否贴合；不准就 set_crop 调整。用了裁剪后 finish 前必须调用；"
-        "最多 3 次。",
+        "判断红线是否贴合，并重点看上/下边是否与文字行平行；不准就 set_crop 调整。"
+        "用了裁剪后 finish 前必须调用；最多 3 次。",
         {},
     ),
     _tool(
@@ -316,6 +329,7 @@ class ImageEditAgent:
         self._crop_verified = False
         self._crop_overlay_checked = False
         self._crop_changes = 0
+        self._rect_crop_changes = 0
         self._zoom_calls = 0
         self._inspect_calls = 0
         self._detect_calls = 0
@@ -627,8 +641,8 @@ class ImageEditAgent:
         self._zoom_calls += 1
         if self._zoom_calls > _MAX_ZOOM_CALLS:
             raise ValueError(
-                "zoom 已经用够；请直接 set_crop（矩形粗裁即可）或 finish，"
-                "不要继续逐个角放大"
+                "zoom 已经用够；请直接看图 set_crop(quad) 微调四角，"
+                "或用 verify_crop/show_crop 确认后 finish"
             )
         region = arguments.get("region")
         if not isinstance(region, list) or len(region) != 4:
@@ -663,6 +677,7 @@ class ImageEditAgent:
         self._plan = self._plan.with_rotation(degrees)
         self._crop_verified = False
         self._crop_overlay_checked = False
+        self._rect_crop_changes = 0
         self._emit_draft()
         result = self._preview(f"旋转 {degrees}°")
         if cleared:
@@ -686,6 +701,13 @@ class ImageEditAgent:
             crop = CropPlan.quad(arguments.get("corners"))
         else:
             raise ValueError("mode 必须是 none/rect/quad")
+        if crop.active and crop.mode == "rect":
+            self._rect_crop_changes += 1
+            if self._rect_crop_changes > _MAX_RECT_CROPS:
+                raise ValueError(
+                    "矩形只允许一次粗定位；请改用 set_crop(mode=quad)，"
+                    "沿纸边/文字行定四角，不要反复调矩形"
+                )
         if crop.active:
             self._crop_changes += 1
             if self._crop_changes > _MAX_CROP_CHANGES:
@@ -762,16 +784,13 @@ class ImageEditAgent:
                 data[key] = bool(arguments[key])
         enhance = EnhancePlan.from_dict(data)
         if self._low_res:
-            if enhance.white_background or enhance.deshadow:
-                raise ValueError(
-                    "原图分辨率较低（长边 <1500px，微信压缩图）：白底/去阴影/"
-                    "强锐化会让文字边缘更糊；请只调轻微对比度（≤1.1）或保持原图。"
-                )
+            # 微信照片通常只有 720~1080px，但依然需要白底/去阴影，否则打印
+            # 出来是灰底发黑。只限制过强的对比/锐化，避免文字边缘发糊。
             enhance = replace(
                 enhance,
-                contrast=min(enhance.contrast, 1.1),
-                sharpness=min(enhance.sharpness, 1.1),
-                brightness=max(0.95, min(1.08, enhance.brightness)),
+                contrast=min(enhance.contrast, 1.25),
+                sharpness=min(enhance.sharpness, 1.2),
+                brightness=max(0.92, min(1.12, enhance.brightness)),
             )
         if enhance.white_background and not self._plan.enhance.white_background:
             # 白底不是“越强越好”：裁剪边缘不是纸面时会把背景压黑、把细字压糊。
@@ -811,8 +830,9 @@ class ImageEditAgent:
                 {
                     "ok": True,
                     "plan": self._plan.to_dict(),
-                    "note": "红色线是裁剪线。逐角确认没有切掉文字/页码/题目；"
-                    "如有问题请 set_crop 调整并再次 verify_crop。",
+                    "note": "红色线是裁剪线。逐角确认没有切掉文字/页码/题目，"
+                    "并看上/下裁剪线是否与文字行平行；如有问题请 set_crop 调整"
+                    "并再次 verify_crop。",
                 }
             ),
             images=images,
@@ -839,8 +859,9 @@ class ImageEditAgent:
                     "ok": True,
                     "plan": self._plan.to_dict(),
                     "note": (
-                        "红线是当前裁剪，网格每格 0.1。对照纸边检查四个角是否贴合；"
-                        "如果不准，请 set_crop 调整后再看一次。"
+                        "红线是当前裁剪，网格每格 0.1。对照纸边检查四个角是否贴合，"
+                        "并检查上/下边是否与文字行平行（文字行向右下倾斜时，右上角"
+                        "也要相应下移）；如果不准，请 set_crop 调整后再看一次。"
                         if self._plan.crop.active
                         else "当前没有裁剪；请先 set_crop。"
                     ),
@@ -863,6 +884,7 @@ class ImageEditAgent:
         self._plan = EditPlan.identity()
         self._crop_verified = False
         self._crop_overlay_checked = False
+        self._rect_crop_changes = 0
         self._emit_draft()
         return self._preview("已恢复原图")
 

@@ -175,19 +175,20 @@ def _enhance_page(
     enhance = plan.enhance
     page = image
     if enhance.white_background:
-        if low_res or paper_border_ratio(page) < 0.45:
-            # 低分辨率/微信压缩图或边缘不是纸面时，强行白底会把文字边缘压糊、
-            # 把背景压黑。退化为轻度增强，保留原始笔画。
+        if paper_border_ratio(page) < 0.45:
+            # 边缘不是纸面时，强行白底会把背景压黑、把细字压糊；
+            # 退化为轻度增强，保留原始笔画。
             page = _enhance_photo(page)
         else:
             page = _normalize_document(page, force=True)
     elif enhance.deshadow:
-        page = _enhance_photo(page) if low_res else _deshadow(page)
-    # 低分辨率图限制增强幅度，避免锐化/对比度把压缩噪点放大成光晕。
-    contrast = min(enhance.contrast, 1.1) if low_res else enhance.contrast
-    sharpness = min(enhance.sharpness, 1.1) if low_res else enhance.sharpness
+        page = _deshadow(page)
+    # 低分辨率图限制增强幅度，避免锐化/对比度把压缩噪点放大成光晕；
+    # 白底/去阴影本身不受此限制，否则微信照片打印会发灰。
+    contrast = min(enhance.contrast, 1.25) if low_res else enhance.contrast
+    sharpness = min(enhance.sharpness, 1.2) if low_res else enhance.sharpness
     brightness = (
-        max(0.95, min(1.08, enhance.brightness)) if low_res else enhance.brightness
+        max(0.92, min(1.12, enhance.brightness)) if low_res else enhance.brightness
     )
     if abs(brightness - 1.0) > 0.01:
         page = ImageEnhance.Brightness(page).enhance(brightness)
@@ -496,7 +497,9 @@ def zoom_region(
             if index != page - 1:
                 item.close()
     else:
-        image = open_image(path)
+        # region 始终按“当前旋转后的画面”归一化；original 只是不裁剪/不增强，
+        # 方向必须和 Agent 正在调整的画面一致，否则看角会错位 90°。
+        image = _oriented_source(path, plan.rotation)
     try:
         width, height = image.size
         box = (

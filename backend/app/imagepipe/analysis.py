@@ -431,6 +431,23 @@ def _score_quad(quad: Any, gray: Any, edges: Any) -> PageQuad | None:
     if not 0.25 <= area_ratio <= 0.985:
         return None
 
+    # 几乎贴满画面且多个角贴住图像边框的“四边形”通常是背景亮区/画面
+    # 外框，不是纸张。把它当成候选会让 Agent 直接采用整图裁不到桌面。
+    border_tolerance = 0.01
+    on_border = sum(
+        1
+        for x, y in ordered
+        if min(
+            x / max(1.0, width),
+            y / max(1.0, height),
+            1.0 - x / max(1.0, width),
+            1.0 - y / max(1.0, height),
+        )
+        <= border_tolerance
+    )
+    if on_border >= 2 and area_ratio > 0.88:
+        return None
+
     rect = cv2.minAreaRect(ordered)
     rect_area = float(rect[1][0] * rect[1][1])
     rectangularity = area / rect_area if rect_area > 0 else 0.0

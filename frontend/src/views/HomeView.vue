@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api } from '../api/client';
 import AppIcon from '../components/AppIcon.vue';
 import FileCard from '../components/FileCard.vue';
@@ -308,6 +308,28 @@ const collectionOpen = computed(() => collectionImages.value.length > 0);
 
 const reviewFiles = ref<FileItem[]>([]);
 const reviewOpen = computed(() => reviewFiles.value.length > 0);
+
+// 弹窗打开期间后台 AI 仍在更新：把弹窗里的文件对象同步到最新 revision，
+// 让 ImageReviewModal 能自动刷新状态和四角，而不是一直显示旧结果。
+watch(
+  () => store.files,
+  (files) => {
+    if (!files.length) {
+      return;
+    }
+    const byId = new Map(files.map((file) => [file.id, file]));
+    if (reviewFiles.value.length) {
+      reviewFiles.value = reviewFiles.value.map(
+        (file) => byId.get(file.id) ?? file,
+      );
+    }
+    if (collectionImages.value.length) {
+      collectionImages.value = collectionImages.value.map(
+        (file) => byId.get(file.id) ?? file,
+      );
+    }
+  },
+);
 
 function openReview(files: FileItem[]): void {
   const images = files.filter((file) => file.kind === 'image');

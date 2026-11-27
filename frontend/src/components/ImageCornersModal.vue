@@ -22,11 +22,17 @@ const corners = ref<Point[]>([
 ]);
 const editorRef = ref<HTMLElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
+const lensRef = ref<HTMLCanvasElement | null>(null);
+// 放大镜用带留白的离屏画布，角点贴边时也不会取到画布外。
+const lensSource = ref<HTMLCanvasElement | null>(null);
+const lensPad = ref(0);
+const lensPos = ref({ x: 0, y: 0 });
 const imageReady = ref(false);
 const imageError = ref('');
 const dragging = ref<number | null>(null);
 const saving = ref(false);
 const error = ref('');
+let lensRaf = 0;
 
 const rotation = computed(() => {
   const value = Number(props.report?.rotation ?? 0);
@@ -165,31 +171,65 @@ function drawImage(image: HTMLImageElement): void {
   const rotatedWidth = turn === 90 || turn === 270 ? height : width;
   const rotatedHeight = turn === 90 || turn === 270 ? width : height;
   const scale = Math.min(1, 1600 / Math.max(rotatedWidth, rotatedHeight));
-  canvas.width = Math.max(1, Math.round(rotatedWidth * scale));
-  canvas.height = Math.max(1, Math.round(rotatedHeight * scale));
+  const outWidth = Math.max(1, Math.round(rotatedWidth * scale));
+  const outHeight = Math.max(1, Math.round(rotatedHeight * scale));
+
+  // 先把旋转后的完整画面画到离屏画布，供可见画布和放大镜共用。
+  const rotated = document.createElement('canvas');
+  rotated.width = outWidth;
+  rotated.height = outHeight;
+  const rotatedContext = rotated.getContext('2d');
+  if (!rotatedContext) {
+    return;
+  }
+  rotatedContext.imageSmoothingEnabled = true;
+  rotatedContext.imageSmoothingQuality = 'high';
+  rotatedContext.save();
+  rotatedContext.scale(scale, scale);
+  if (turn === 90) {
+    rotatedContext.translate(height, 0);
+    rotatedContext.rotate(Math.PI / 2);
+  } else if (turn === 180) {
+    rotatedContext.translate(width, height);
+    rotatedContext.rotate(Math.PI);
+  } else if (turn === 270) {
+    rotatedContext.translate(0, width);
+    rotatedContext.rotate(-Math.PI / 2);
+  }
+  rotatedContext.drawImage(image, 0, 0, width, height);
+  rotatedContext.restore();
+
+  canvas.width = outWidth;
+  canvas.height = outHeight;
   const context = canvas.getContext('2d');
   if (!context) {
     return;
   }
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.save();
-  context.scale(scale, scale);
-  if (turn === 90) {
-    context.translate(height, 0);
-    context.rotate(Math.PI / 2);
-  } else if (turn === 180) {
-    context.translate(width, height);
-    context.rotate(Math.PI);
-  } else if (turn === 270) {
-    context.translate(0, width);
-    context.rotate(-Math.PI / 2);
+  context.clearRect(0, 0, outWidth, outHeight);
+  context.drawImage(rotated, 0, 0);
+
+  // 放大镜从四周补白的画布取图，角点贴边时中心仍能看到纸边。
+  const pad = Math.max(48, Math.round(Math.max(outWidth, outHeight) * 0.04));
+  const padded = document.createElement('canvas');
+  padded.width = outWidth + pad * 2;
+  padded.height = outHeight + pad * 2;
+  const paddedContext = padded.getContext('2d');
+  if (!paddedContext) {
+    return;
   }
-  context.drawImage(image, 0, 0, width, height);
-  context.restore();
+  paddedContext.fillStyle = '#ffffff';
+  paddedContext.fillRect(0, 0, padded.width, padded.height);
+  paddedContext.drawImage(rotated, pad, pad);
+  lensPad.value = pad;
+  lensSource.value = padded;
 }
 
 function cleanupDrag(): void {
   dragging.value = null;
+  if (lensRaf) {
+    window.cancelAnimationFrame(lensRaf);
+    lensRaf = 0;
+  }
   if (moveHandler) {
     window.removeEventListener('pointermove', moveHandler);
     moveHandler = null;
@@ -205,10 +245,13 @@ function startDrag(index: number, event: PointerEvent): void {
   event.stopPropagation();
   cleanupDrag();
   dragging.value = index;
+  (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+  updateLensPosition(event.clientX, event.clientY);
   moveHandler = (moveEvent: PointerEvent) => onDragMove(moveEvent);
   upHandler = () => cleanupDrag();
   window.addEventListener('pointermove', moveHandler);
   window.addEventListener('pointerup', upHandler, { once: true });
+  void nextTick(() => drawLens());
 }
 
 function onDragMove(event: PointerEvent): void {
@@ -224,6 +267,102 @@ function onDragMove(event: PointerEvent): void {
   const index = dragging.value;
   corners.value = corners.value.map((point, position) =>
     position === index ? [x, y] : point,
+  );
+  updateLensPosition(event.clientX, event.clientY);
+  scheduleLens();
+}
+
+function updateLensPosition(clientX: number, clientY: number): void {
+  const size = 176;
+  const gap = 18;
+  let x = clientX + gap;
+  let y = clientY + gap;
+  if (x + size > window.innerWidth - 8) {
+    x = clientX - size - gap;
+  }
+  if (y + size > window.innerHeight - 8) {
+    y = clientY - size - gap;
+  }
+  lensPos.value = {
+    x: Math.max(8, Math.min(window.innerWidth - size - 8, x)),
+    y: Math.max(8, Math.min(window.innerHeight - size - 8, y)),
+  };
+}
+
+function scheduleLens(): void {
+  if (lensRaf) {
+    return;
+  }
+  lensRaf = window.requestAnimationFrame(() => {
+    lensRaf = 0;
+    drawLens();
+  });
+}
+
+function drawLens(): void {
+  const canvas = lensRef.value;
+  const source = lensSource.value;
+  const index = dragging.value;
+  if (!canvas || !source || index === null) {
+    return;
+  }
+  const context = canvas.getContext('2d');
+  const point = corners.value[index];
+  if (!context || !point) {
+    return;
+  }
+  const view = canvas.width;
+  const width = source.width - lensPad.value * 2;
+  const height = source.height - lensPad.value * 2;
+  const centerX = lensPad.value + point[0] * width;
+  const centerY = lensPad.value + point[1] * height;
+  const sourceSize = view / 4;
+  context.clearRect(0, 0, view, view);
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, view, view);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(
+    source,
+    centerX - sourceSize / 2,
+    centerY - sourceSize / 2,
+    sourceSize,
+    sourceSize,
+    0,
+    0,
+    view,
+    view,
+  );
+  const middle = view / 2;
+  context.strokeStyle = 'rgba(47, 124, 246, 0.9)';
+  context.lineWidth = 2;
+  context.beginPath();
+  context.moveTo(middle, 0);
+  context.lineTo(middle, view);
+  context.moveTo(0, middle);
+  context.lineTo(view, middle);
+  context.stroke();
+}
+
+function nudge(index: number, event: KeyboardEvent): void {
+  const step = event.shiftKey ? 0.01 : 0.002;
+  let dx = 0;
+  let dy = 0;
+  if (event.key === 'ArrowLeft') {
+    dx = -step;
+  } else if (event.key === 'ArrowRight') {
+    dx = step;
+  } else if (event.key === 'ArrowUp') {
+    dy = -step;
+  } else if (event.key === 'ArrowDown') {
+    dy = step;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  corners.value = corners.value.map((point, position) =>
+    position === index ? [clamp(point[0] + dx), clamp(point[1] + dy)] : point,
   );
 }
 
@@ -314,6 +453,7 @@ function close(): void {
               <h2>拖动四个角贴住纸张边缘</h2>
               <p class="sub">
                 可以是不规则四边形，不要求矩形；按左上 → 右上 → 右下 → 左下拖动。
+                拖动时旁边会显示放大镜；松开后可用方向键微调（按住 Shift 加速）。
                 <template v-if="rotation">
                   当前已按打印方向旋转 {{ rotation }}° 显示，直接在正向页面上框选即可。
                 </template>
@@ -345,10 +485,21 @@ function close(): void {
                   :style="cornerStyle(point)"
                   :aria-label="`第 ${index + 1} 个角`"
                   @pointerdown="startDrag(index, $event)"
+                  @keydown="nudge(index, $event)"
                 ></button>
               </template>
             </div>
           </div>
+
+          <canvas
+            v-if="dragging !== null"
+            ref="lensRef"
+            class="corner-lens"
+            width="320"
+            height="320"
+            aria-hidden="true"
+            :style="{ left: `${lensPos.x}px`, top: `${lensPos.y}px` }"
+          ></canvas>
 
           <footer class="modal-foot">
             <div class="foot-actions">
@@ -530,6 +681,25 @@ function close(): void {
   cursor: grabbing;
   background: #2f7cf6;
   border-color: #fff;
+}
+
+.handle::before {
+  content: '';
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+}
+
+.corner-lens {
+  position: fixed;
+  z-index: 120;
+  width: 176px;
+  height: 176px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  background: #fff;
+  box-shadow: 0 8px 28px rgba(12, 45, 90, 0.35);
+  pointer-events: none;
 }
 
 .modal-foot {

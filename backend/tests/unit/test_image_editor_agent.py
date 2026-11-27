@@ -144,7 +144,7 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.summary == "增强对比度"
 
 
-async def test_low_res_image_rejects_white_background_and_clamps(
+async def test_low_res_image_clamps_enhance_and_keeps_white_background_safe(
     settings, tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
@@ -173,9 +173,56 @@ async def test_low_res_image_rejects_white_background_and_clamps(
         path, "low-res.jpg"
     )
     assert result.status == "ready"
+    # 这张图还没裁到纸边，白底请求被边缘安全检查拒绝（不是低分辨率限制）。
     assert result.plan.enhance.white_background is False
-    assert result.plan.enhance.contrast <= 1.1
-    assert result.plan.enhance.sharpness <= 1.1
+    assert result.plan.enhance.contrast <= 1.25
+    assert result.plan.enhance.sharpness <= 1.2
+
+
+async def test_low_res_image_allows_white_background_after_crop(
+    settings, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "low-res-cropped.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "作业", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_crop",
+                    {"mode": "rect", "box": [0.08, 0.08, 0.92, 0.92]},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_enhance",
+                    {
+                        "contrast": 1.3,
+                        "sharpness": 1.15,
+                        "white_background": True,
+                        "deshadow": True,
+                    },
+                )
+            ),
+            _response(_Call("verify_crop", {})),
+            _response(_Call("show_crop", {})),
+            _response(_Call("finish", {"summary": "白底增强"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "low-res-cropped.jpg"
+    )
+    assert result.status == "ready"
+    assert result.plan.crop.mode == "rect"
+    assert result.plan.enhance.white_background is True
+    assert result.plan.enhance.deshadow is True
+    assert result.plan.enhance.contrast <= 1.25
+    assert result.plan.enhance.sharpness <= 1.2
 
 
 async def test_crop_requires_verify_before_finish(

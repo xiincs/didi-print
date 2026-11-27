@@ -12,6 +12,26 @@ const needsAttention = computed(() =>
   props.images.some((image) => image.image?.needs_attention),
 );
 
+function isWorking(image: FileItem): boolean {
+  const info = image.image;
+  if (!info) {
+    return false;
+  }
+  return (
+    info.mode !== 'original' &&
+    (info.ai_status === 'queued' ||
+      info.ai_status === 'reviewing' ||
+      info.ai_status === 'optimizing')
+  );
+}
+
+const aiWorking = computed(() => props.images.some(isWorking));
+const aiWorkingText = computed(() =>
+  props.images.some((image) => image.image?.ai_status === 'optimizing')
+    ? 'AI 整理中'
+    : 'AI 识别中',
+);
+
 function stackStyle(index: number): Record<string, string> {
   return {
     transform: `translate(${index * 6}px, ${index * 5}px) rotate(${index * 2.5 - 2}deg)`,
@@ -34,12 +54,20 @@ function hideImage(event: Event): void {
         :src="image.thumbnail_url"
         :alt="image.name"
         class="stack-image"
+        :class="{ 'stack-image-busy': isWorking(image) }"
         :style="stackStyle(index)"
         loading="lazy"
         @error="hideImage"
       />
       <span v-if="!preview.length" class="stack-empty">
         <AppIcon name="image" :size="30" />
+      </span>
+      <span v-if="aiWorking" class="ai-skeleton" aria-live="polite">
+        <span class="ai-shimmer" aria-hidden="true"></span>
+        <span class="ai-pill">
+          <span class="ai-pulse"></span>
+          {{ aiWorkingText }}
+        </span>
       </span>
       <span v-if="props.latest" class="latest-mark">最新</span>
       <span
@@ -99,6 +127,94 @@ function hideImage(event: Event): void {
   border: 1px solid rgba(255, 255, 255, 0.9);
   background: #fff;
   box-shadow: 0 2px 7px rgba(25, 70, 130, 0.16);
+  transition: filter 0.25s ease, opacity 0.25s ease;
+}
+
+.stack-image-busy {
+  filter: blur(1.5px) saturate(0.75);
+  opacity: 0.55;
+}
+
+.ai-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(
+    135deg,
+    rgba(244, 249, 255, 0.55),
+    rgba(230, 240, 252, 0.4)
+  );
+  pointer-events: none;
+}
+
+.ai-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    rgba(255, 255, 255, 0.8) 50%,
+    transparent 75%
+  );
+  transform: translateX(-120%);
+  animation: collection-shimmer 1.7s ease-in-out infinite;
+}
+
+.ai-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #2f6fd0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(47, 124, 246, 0.18);
+}
+
+.ai-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2f7cf6;
+  animation: collection-pulse 1.2s ease-out infinite;
+}
+
+@keyframes collection-shimmer {
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@keyframes collection-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(47, 124, 246, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-shimmer {
+    animation: none;
+    opacity: 0.35;
+  }
+
+  .ai-pulse {
+    animation: none;
+  }
 }
 
 .stack-empty {

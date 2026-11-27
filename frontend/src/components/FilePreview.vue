@@ -20,6 +20,26 @@ const variant = ref<'processed' | 'original'>('processed');
 let requestSeq = 0;
 
 const isImage = computed(() => props.file?.kind === 'image');
+
+const aiStatus = computed(
+  () => report.value?.ai_status ?? props.file?.image?.ai_status ?? '',
+);
+const aiWorking = computed(() => {
+  const mode = report.value?.mode ?? props.file?.image?.mode;
+  return (
+    isImage.value &&
+    mode !== 'original' &&
+    (aiStatus.value === 'queued' ||
+      aiStatus.value === 'reviewing' ||
+      aiStatus.value === 'optimizing')
+  );
+});
+const aiWorkingText = computed(() =>
+  aiStatus.value === 'optimizing'
+    ? 'AI 正在整理这张图片…'
+    : 'AI 正在识别这张图片…',
+);
+
 const canAdjust = computed(() => props.allowAdjust);
 const showToggle = computed(
   () =>
@@ -387,9 +407,22 @@ const summary = computed(() => {
           :src="pageSrc"
           :alt="`${props.file.name} 第 ${page} 页`"
           :style="imageStyle"
+          :class="{ 'image-busy': aiWorking }"
           draggable="false"
           @error="onImageError"
         />
+        <div
+          v-if="aiWorking && !error && effectivePageCount > 0"
+          class="ai-preview-overlay"
+          aria-live="polite"
+        >
+          <span class="ai-preview-shimmer" aria-hidden="true"></span>
+          <div class="ai-preview-center">
+            <span class="ai-preview-dot" aria-hidden="true"></span>
+            <strong>{{ aiWorkingText }}</strong>
+            <span class="ai-preview-hint">完成后的效果会自动更新到这里</span>
+          </div>
+        </div>
         <div v-if="canZoom" class="zoom-tools" @pointerdown.stop @dblclick.stop>
           <button
             type="button"
@@ -413,7 +446,10 @@ const summary = computed(() => {
             +
           </button>
         </div>
-        <div v-if="loading || Boolean(error) || effectivePageCount <= 0" class="placeholder">
+        <div
+          v-if="(loading && !aiWorking) || Boolean(error) || effectivePageCount <= 0"
+          class="placeholder"
+        >
           <LoadingSpinner v-if="loading" :size="30" label="正在加载预览" />
           <AppIcon v-else name="file" :size="46" />
           <p v-if="loading">
@@ -594,6 +630,102 @@ const summary = computed(() => {
   will-change: transform;
   -webkit-user-drag: none;
   user-select: none;
+  transition: filter 0.25s ease, opacity 0.25s ease;
+}
+
+.canvas img.image-busy {
+  filter: blur(2px) saturate(0.8);
+  opacity: 0.45;
+}
+
+.ai-preview-overlay {
+  position: absolute;
+  inset: 10px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(
+    135deg,
+    rgba(244, 249, 255, 0.5),
+    rgba(230, 240, 252, 0.35)
+  );
+  pointer-events: none;
+}
+
+.ai-preview-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.8) 50%,
+    transparent 80%
+  );
+  transform: translateX(-120%);
+  animation: preview-shimmer 1.9s ease-in-out infinite;
+}
+
+.ai-preview-center {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 16px 22px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 6px 24px rgba(36, 84, 140, 0.14);
+  text-align: center;
+}
+
+.ai-preview-center strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #2f6fd0;
+}
+
+.ai-preview-hint {
+  font-size: 11.5px;
+  color: #7c93ab;
+}
+
+.ai-preview-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2f7cf6;
+  animation: preview-pulse 1.2s ease-out infinite;
+}
+
+@keyframes preview-shimmer {
+  to {
+    transform: translateX(120%);
+  }
+}
+
+@keyframes preview-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(47, 124, 246, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(47, 124, 246, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-preview-shimmer {
+    animation: none;
+    opacity: 0.35;
+  }
+
+  .ai-preview-dot {
+    animation: none;
+  }
 }
 
 .zoom-tools {

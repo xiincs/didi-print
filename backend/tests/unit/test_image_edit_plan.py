@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import io
 from pathlib import Path
 
 import pytest
@@ -83,6 +85,33 @@ def test_render_crop_rotation_split(settings, tmp_path) -> None:
     finally:
         for page in pages:
             page.close()
+
+
+def test_zoom_original_follows_current_rotation(tmp_path) -> None:
+    path = tmp_path / "quadrants.png"
+    image = Image.new("RGB", (900, 1200), (0, 0, 0))
+    quadrants = [
+        ((0, 0, 450, 600), (255, 0, 0)),      # 原图左上
+        ((450, 0, 900, 600), (0, 255, 0)),    # 原图右上
+        ((0, 600, 450, 1200), (0, 0, 255)),   # 原图左下
+        ((450, 600, 900, 1200), (255, 255, 0)),
+    ]
+    for (left, top, right, bottom), color in quadrants:
+        image.paste(
+            Image.new("RGB", (right - left, bottom - top), color), (left, top)
+        )
+    image.save(path)
+
+    data, _mime, _meta = zoom_region(
+        path,
+        EditPlan(rotation=90),
+        region=[0.0, 0.0, 0.5, 0.5],
+        source="original",
+    )
+    crop = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
+    red, green, blue = crop.getpixel((crop.width // 2, crop.height // 2))
+    # 顺时针转 90° 后，画面左上角来自原图左下角（蓝色）。
+    assert blue > 200 and red < 80 and green < 80
 
 
 def test_zoom_region_validates_page(settings, tmp_path) -> None:
