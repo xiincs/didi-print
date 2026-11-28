@@ -347,12 +347,8 @@ class EnhancePlan:
         return result
 
 
-MAX_ERASE_REGIONS = 16
-MAX_ERASE_AREA = 0.6
-
-
 def _normalize_erase_box(value: Any) -> tuple[float, float, float, float] | None:
-    """擦除框允许很薄的黑边：最小边长 0.1%，最大面积 50%。"""
+    """擦除框只校验 0~1 坐标和最小边长，不设面积/数量硬上限。"""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         return None
     try:
@@ -362,8 +358,6 @@ def _normalize_erase_box(value: Any) -> tuple[float, float, float, float] | None
     x0, x1 = sorted((_clamp(x0, 0.0, 1.0), _clamp(x1, 0.0, 1.0)))
     y0, y1 = sorted((_clamp(y0, 0.0, 1.0), _clamp(y1, 0.0, 1.0)))
     if x1 - x0 < 0.001 or y1 - y0 < 0.001:
-        return None
-    if box_area((x0, y0, x1, y1)) > 0.5:
         return None
     return x0, y0, x1, y1
 
@@ -380,7 +374,7 @@ class EraserRegion:
         normalized = _normalize_erase_box(box)
         if normalized is None:
             raise ValueError(
-                "擦除框必须是 0~1 的 [左,上,右,下]，有实际面积且不超过页面 50%"
+                "擦除框必须是 0~1 的 [左,上,右,下]，且要有实际面积"
             )
         page = int(page)
         if not 1 <= page <= MAX_SPLIT_PAGES:
@@ -421,17 +415,8 @@ class ErasePlan:
         self, regions: list[EraserRegion], *, max_page: int
     ) -> ErasePlan:
         merged = self.regions + tuple(regions)
-        if len(merged) > MAX_ERASE_REGIONS:
-            raise ValueError(f"擦除区域最多 {MAX_ERASE_REGIONS} 个")
         if any(region.page > max_page for region in merged):
             raise ValueError(f"擦除页码不能超过当前页数 {max_page}")
-        areas: dict[int, float] = {}
-        for region in merged:
-            areas[region.page] = areas.get(region.page, 0.0) + box_area(region.box)
-        if any(area > MAX_ERASE_AREA for area in areas.values()):
-            raise ValueError(
-                f"每页擦除面积不能超过 {int(MAX_ERASE_AREA * 100)}%"
-            )
         return ErasePlan(regions=merged)
 
     def to_dict(self) -> dict[str, Any]:
@@ -445,7 +430,7 @@ class ErasePlan:
         if not isinstance(raw, list):
             return cls()
         regions: list[EraserRegion] = []
-        for item in raw[:MAX_ERASE_REGIONS]:
+        for item in raw:
             region = EraserRegion.from_dict(item)
             if region is not None:
                 regions.append(region)

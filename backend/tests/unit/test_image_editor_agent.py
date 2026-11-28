@@ -157,7 +157,8 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.plan.enhance.contrast == 1.2
     assert result.plan.enhance.sharpness == 1.3
     assert result.summary == "增强对比度"
-    assert client.chat.completions.last_kwargs["reasoning_effort"] == "none"
+    # 图片整理需要空间推理，不能关闭思考（否则会陷入过度裁剪）。
+    assert "reasoning_effort" not in client.chat.completions.last_kwargs
 
 
 async def test_page_mode_accepts_source_padding(

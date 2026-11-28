@@ -61,7 +61,8 @@ image:
   # 不需要联网识别时改成 false，全部图片处理留在本机。
   vision_assist: true
   vision_max_edge_px: 1024
-  # 图片 Agent 已关闭 DeepSeek 思考模式；8192 留给工具调用和长计划。
+  # 图片整理保留 DeepSeek 思考（空间判断需要）；8192 留给工具调用和长计划。
+  # 关闭思考会过度裁剪。
   ai_review: true
   ai_timeout_seconds: 600
   ai_max_steps: 60

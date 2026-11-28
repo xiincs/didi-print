@@ -136,8 +136,8 @@ class ImageSection(_Section):
     ai_review: bool = True
     ai_timeout_seconds: float = Field(default=600, ge=10, le=900)
     ai_max_steps: int = Field(default=60, ge=2, le=100)
-    # 图片 Agent 已关闭 DeepSeek 思考模式；8192 留给工具调用和长计划，
-    # 避免 finish_reason=length。若以后重新开启思考，reasoning 也占 max_tokens。
+    # 图片整理保留 DeepSeek 思考（空间判断需要）；8192 留给工具调用和长计划，
+    # 避免 finish_reason=length。reasoning 也占 max_tokens，关闭思考会过度裁剪。
     ai_max_output_tokens: int = Field(default=8192, ge=256, le=8192)
     ai_max_pages: int = Field(default=4, ge=1, le=4)
     ai_max_image_edge: int = Field(default=2048, ge=0, le=8192)

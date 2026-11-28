@@ -100,6 +100,10 @@ _SAFE_OUTPUT_TOKENS = 8192
 # 原图 + 最近 4 张工具图即可覆盖 zoom×2、split 4 页和 verify 八点拼图；
 # 保留太多图片会让后续每一步的思考量继续膨胀。
 _CONTEXT_IMAGE_TAIL = 4
+# 擦除不设硬上限；数量和面积超过以下阈值时只追加 user 提示，引导换 set_crop。
+_ERASE_REGION_HINT = 12
+_ERASE_AREA_HINT = 0.2
+_ERASE_LARGE_EDGE_AREA = 0.02
 # 拆页时每页 source 默认外扩的安全边距；子页会在这段边距内重新设四角。
 _DEFAULT_PAGE_OVERSCAN = 0.03
 _CROP_SIDE_NAMES = {
@@ -289,6 +293,9 @@ _PAGE_SYSTEM_PROMPT = """你是“滴滴打印”的图片整理 Agent（单页�
 1. 方向：文字应该是正的。整页方向已由版面阶段处理；set_deskew（±几度）
    可以微调，set_rotation 也可用。工具返回的 metrics.skew_deg 是建议的
    set_deskew 角度（正=顺时针）；预览也一致时可以按它一次调好。
+   deskew 最多调 2 次：如果 |skew_deg|≤1°、或正反调整 2 次仍没有明显
+   变小，就保留当前角度，不要再调；±1.5° 内的倾斜打印基本看不出来。
+   裁剪后不要因为边线数字回头改 deskew。
 2. 裁剪：detect_page 会返回纸张四角候选（可能标了 fallback，需要看预览确认）。
    如果返回 page_quad，set_crop(quad=该四角) 通常能同时裁掉纸边外背景并把
    纸面摆正；预览会显示结果，再决定是否小角度 set_deskew。矩形适合粗定位，
@@ -305,9 +312,17 @@ _PAGE_SYSTEM_PROMPT = """你是“滴滴打印”的图片整理 Agent（单页�
    返回增强后的预览。边缘有桌面/彩色背景时先把边裁到纸外，纸内小残留再用
    erase 点擦。低分辨率/微信压缩图也可以白底/去阴影，但锐度不要超过 1.2。
 5. 擦除：erase 用于纸内小污点、水印、局部残留；题目、文字、插图、页码是
-   内容。
+   内容。erase 没有数量硬上限，不要为了腾出擦除位置反复 undo；纸边/背景
+   优先 set_crop，擦除框很大/很多时按状态提醒换工具。
 6. finish。summary/warnings 只描述这一页；attention 只在这一页可能缺内容、
    切字或严重看不清、需要家人先检查时 true。
+
+何时算完成（满足就 finish，不要继续微调）：
+- 四条边没有切到题目、文字、插图、页码；
+- 纸边外没有大块桌面/键盘/黑边，只剩少量纸边/阴影可以接受；
+- 已做白底/去阴影/轻度增强，文字清楚不发糊；
+- verify_crop 没有 edge_warnings，且没有 stable=true 且 |offset|≥0.03 的边。
+达到以上标准就 finish；同一处调整 2 次仍无明显改善，也保留当前最佳结果并 finish。
 
 状态提醒：
 - 每次改图都会返回预览；undo 可回退上一步，reset 不在本阶段工具集。
@@ -461,9 +476,9 @@ _TOOLS = [
         "0~1，page 从 1 开始（拆页后按页指定）；一次可以传多个 "
         "boxes=[[左,上,右,下],...]。纸边黑边、键盘/桌面背景不要用 erase 描边："
         "请用 set_crop 把这条边移到画面外（四角可超出，外侧会填白）。"
-        "只擦杂物，不要擦题目、文字、插图、页码。单次可以给多个框；整张图"
-        "最多 16 个、每页擦除面积不超过 60%（计划容量）。擦完看预览；不满意"
-        "用 undo 回退。",
+        "只擦杂物，不要擦题目、文字、插图、页码。单次可以给多个框；擦除框"
+        "很多或面积很大时会有提醒，纸边/背景优先用 set_crop。擦完看预览；"
+        "不满意用 undo 回退。",
         {
             "page": {"type": "integer", "minimum": 1, "maximum": 4},
             "boxes": {
@@ -613,6 +628,7 @@ class ImageEditAgent:
         self._classified = False
         self._finished = False
         self._crop_verified = False
+        self._crop_clean_verified = False
         self._crop_overlay_checked = False
         self._read_only_streak = 0
         self._low_res = False
@@ -640,14 +656,29 @@ class ImageEditAgent:
         self._crop_oscillation_nudged = False
         self._erase_streak = 0
         self._erase_streak_nudged = False
+        # 擦除数量/面积/大块贴边擦除/erase↔undo 循环的状态，只用于在合适
+        # 的时机追加 user 提示，不限制工具、不强制 finish。
+        self._erase_capacity_high = False
+        self._erase_capacity_nudged = False
+        self._erase_area_high = False
+        self._erase_area_nudged = False
+        self._large_edge_erase_area = 0.0
+        self._large_erase_nudged_at = -10
+        self._recent_mutations: list[str] = []
+        self._erase_undo_cycles = 0
+        self._erase_undo_nudged_at = -10
+        self._finish_ready_nudged_at = -10
         self._recent_plans: list[str] = []
         self._tool_counts: dict[str, int] = {}
-        self._plan_repeat_nudged = False
+        self._plan_repeat_nudged_at = -10
         self._enhance_nudged = False
         self._last_deskew: float | None = None
+        self._deskew_calls = 0
+        self._deskew_calls_nudged = False
         self._deskew_direction = 0
         self._deskew_reversals = 0
         self._deskew_oscillation_nudged = False
+        self._enhance_phase_nudged = False
         self._page_converge_nudged = False
         self._budget_nudged_steps: set[int] = set()
 
@@ -1094,24 +1125,31 @@ class ImageEditAgent:
                 if (
                     not self._finished
                     and self._mode == "page"
-                    and self._deskew_reversals >= 3
+                    and (
+                        self._deskew_reversals >= 2
+                        or self._deskew_calls >= 3
+                    )
                     and not self._deskew_oscillation_nudged
                 ):
                         messages.append(
                             {
                                 "role": "user",
                                 "content": (
-                                    "当前状态：这一页的 deskew 已经反向改 3 次"
+                                    "当前状态：deskew 已经调了 "
+                                    f"{self._deskew_calls} 次、正反来回 "
+                                    f"{self._deskew_reversals} 次"
                                     f"（当前 {self._plan.deskew:.1f}°）。"
-                                    "detect_page 会返回候选四角/角度，"
-                                    "verify_crop/show_crop 会返回边线检查图；"
-                                    "undo 可以回到之前的计划，finish 保存当前结果。"
+                                    "继续正反微调不会更准；±1.5° 内的倾斜"
+                                    "打印基本看不出来。请保留当前角度，不要再 "
+                                    "set_deskew；先 set_enhance，预览可打印就 "
+                                    "finish。"
                                 ),
                             }
                         )
                         self._deskew_oscillation_nudged = True
                         self._trace.event(
                             "deskew_oscillation_nudge",
+                            calls=self._deskew_calls,
                             reversals=self._deskew_reversals,
                             step=step,
                         )
@@ -1171,14 +1209,41 @@ class ImageEditAgent:
                                 "content": (
                                     "当前状态：这一页已有裁剪和增强"
                                     f"（deskew {self._plan.deskew:.1f}°）。"
-                                    "预览里能看到纸边、切字和黑块；"
-                                    "undo 可以回到之前的计划，finish 保存当前结果。"
+                                    "如果预览里还能看到切字、大块黑边或纸边外"
+                                    "背景，再处理；如果四边没切字、纸边基本"
+                                    "贴合，就直接 finish，不要为了很小的边线"
+                                    "偏差继续微调。轻微纸边/阴影不影响打印。"
                                 ),
                             }
                         )
                         self._page_converge_nudged = True
                         self._trace.event(
                             "page_converge_nudge",
+                            step=step,
+                        )
+                if (
+                    not self._finished
+                    and self._crop_clean_verified
+                    and self._plan.crop.active
+                    and self._plan.enhance.active
+                    and step - self._finish_ready_nudged_at >= 6
+                ):
+                        self._finish_ready_nudged_at = step
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "当前状态：verify_crop 没有发现切字/黑块，"
+                                    "边线也没有超过 3% 的稳定偏移；裁剪和"
+                                    "增强都已就位。这张图已经达到可打印标准，"
+                                    "请直接 finish 保存当前结果，不要再 "
+                                    "set_crop/erase 微调。轻微纸边、阴影或"
+                                    "少量污点不影响打印。"
+                                ),
+                            }
+                        )
+                        self._trace.event(
+                            "finish_ready_nudge",
                             step=step,
                         )
                 if (
@@ -1202,8 +1267,10 @@ class ImageEditAgent:
                                     f"{counts.get('set_enhance', 0)} 次、undo "
                                     f"{counts.get('undo', 0)} 次、erase "
                                     f"{counts.get('erase', 0)} 次。"
-                                    "当前计划、预览都在上一条工具结果里；"
-                                    "finish 会保存当前结果，undo 可以回退。"
+                                    "如果当前预览已经可打印（四边没切字、"
+                                    "纸边基本贴合、已增强），请直接 finish，"
+                                    "预算不需要用完；否则再调整。"
+                                    "finish 保存当前结果，undo 可以回退。"
                                 ),
                             }
                         )
@@ -1239,10 +1306,111 @@ class ImageEditAgent:
                             streak=self._erase_streak,
                             step=step,
                         )
+                if (
+                    not self._finished
+                    and self._large_edge_erase_area > 0
+                    and step - self._large_erase_nudged_at >= 3
+                ):
+                        area = self._large_edge_erase_area
+                        self._large_edge_erase_area = 0.0
+                        self._large_erase_nudged_at = step
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"当前状态：刚才的 erase 框最大约占页面 "
+                                    f"{area:.0%}，而且贴着画面边；这更像纸边/"
+                                    "背景，不是纸内小污点。请 undo 撤回这次大块"
+                                    "擦除，改用 set_crop 把这条边移到画面外；"
+                                    "纸内小污点再 erase。擦除框越多，计划和预览"
+                                    "越乱，不要用 erase 描边。"
+                                ),
+                            }
+                        )
+                        self._trace.event(
+                            "large_erase_nudge",
+                            area=round(area, 3),
+                            step=step,
+                        )
+                if (
+                    not self._finished
+                    and self._erase_capacity_high
+                    and not self._erase_capacity_nudged
+                ):
+                        self._erase_capacity_nudged = True
+                        used = len(self._plan.erasures.regions)
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"当前状态：已经用了 {used} 个擦除框，数量"
+                                    "比较多了。纸边/背景请用 set_crop，把 erase "
+                                    "留给纸内小污点；如果当前预览已经可打印，"
+                                    "finish 保存结果。"
+                                ),
+                            }
+                        )
+                        self._trace.event(
+                            "erase_capacity_nudge",
+                            used=used,
+                            step=step,
+                        )
+                if (
+                    not self._finished
+                    and self._erase_area_high
+                    and not self._erase_area_nudged
+                ):
+                        self._erase_area_nudged = True
+                        area_ratio = self._plan.erasures.total_area
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"当前状态：擦除面积已经约占整页 "
+                                    f"{area_ratio:.0%}，比较大了。大面积纸边/"
+                                    "背景请用 set_crop 裁掉，erase 只擦纸内小"
+                                    "污点；已经擦对的区域不用重复擦，预览可"
+                                    "打印就 finish。"
+                                ),
+                            }
+                        )
+                        self._trace.event(
+                            "erase_area_nudge",
+                            area=round(area_ratio, 3),
+                            step=step,
+                        )
+                if (
+                    not self._finished
+                    and self._erase_undo_cycles >= 2
+                    and step - self._erase_undo_nudged_at >= 3
+                ):
+                        cycles = self._erase_undo_cycles
+                        self._erase_undo_cycles = 0
+                        self._erase_undo_nudged_at = step
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"当前状态：最近的编辑在 erase 和 undo 之间"
+                                    f"来回 {cycles} 次。反复擦除再撤销说明 erase "
+                                    "不是当前问题的正确工具：纸边/背景用 "
+                                    "set_crop，验收用 verify_crop/show_crop；"
+                                    "满意就 finish 保存当前最佳结果。"
+                                ),
+                            }
+                        )
+                        self._trace.event(
+                            "erase_undo_loop_nudge",
+                            cycles=cycles,
+                            step=step,
+                        )
                 if not self._finished and self._recent_plans:
                     current_signature = self._recent_plans[-1]
                     repeats = self._recent_plans.count(current_signature)
-                    if repeats >= 2 and not self._plan_repeat_nudged:
+                    if (
+                        repeats >= 2
+                        and step - self._plan_repeat_nudged_at >= 6
+                    ):
                         messages.append(
                             {
                                 "role": "user",
@@ -1256,15 +1424,17 @@ class ImageEditAgent:
                                         "当前版面，子页会继续细节。"
                                         if self._mode == "layout"
                                         else (
-                                            "verify_crop/show_crop 会返回当前"
-                                            "检查图；finish 保存当前结果，"
-                                            "undo 可以继续回退。"
+                                            "继续微调同一计划的收益有限；请 "
+                                            "finish 保存当前最佳结果，或换工具："
+                                            "纸边/背景用 set_crop，验收用 "
+                                            "verify_crop/show_crop；不要再用 "
+                                            "erase/undo 试探。"
                                         )
                                     )
                                 ),
                             }
                         )
-                        self._plan_repeat_nudged = True
+                        self._plan_repeat_nudged_at = step
                         self._trace.event(
                             "plan_repeat_nudge",
                             repeats=repeats,
@@ -1294,6 +1464,28 @@ class ImageEditAgent:
                     )
                     self._enhance_nudged = True
                     self._trace.event("enhance_nudge", step=step)
+                if (
+                    not self._finished
+                    and self._mode == "page"
+                    and step >= 15
+                    and self._plan.crop.active
+                    and not self._plan.enhance.active
+                    and not self._enhance_phase_nudged
+                ):
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"当前状态：裁剪/摆正已经做了 {step} 步，"
+                                "但还没有增强。请先 set_enhance("
+                                "white_background=true, deshadow=true, "
+                                "contrast≈1.15, sharpness≈1.1)；增强后看预览，"
+                                "满意就 finish。不要再反复调 crop/deskew。"
+                            ),
+                        }
+                    )
+                    self._enhance_phase_nudged = True
+                    self._trace.event("enhance_phase_nudge", step=step)
                 if self._finished:
                     break
         except TimeoutError as exc:
@@ -1368,9 +1560,8 @@ class ImageEditAgent:
                     tool_choice="auto",
                     temperature=0,
                     max_tokens=self._output_budget,
-                    # 关闭 DeepSeek 思考模式：图片整理主要靠看图+工具调用，
-                    # 不需要长推理；避免 reasoning 占满输出预算和拖长循环。
-                    reasoning_effort="none",
+                    # 图片整理依赖空间判断（纸边、四角、拆页）。关闭思考后
+                    # 模型会陷入“每次缩 2%”之类的裁剪循环，这里保留默认思考。
                 ),
                 timeout=min(60.0, remaining),
             )
@@ -1396,6 +1587,32 @@ class ImageEditAgent:
     def _note_tool_success(self, name: str) -> None:
         # 成功调用次数用于给模型准确的进度信息（不限制调用次数）。
         self._tool_counts[name] = self._tool_counts.get(name, 0) + 1
+        if name in _MUTATING_TOOLS:
+            previous = self._recent_mutations[-1] if self._recent_mutations else ""
+            if {previous, name} == {"erase", "undo"}:
+                self._erase_undo_cycles += 1
+            self._recent_mutations.append(name)
+            if len(self._recent_mutations) > 10:
+                self._recent_mutations.pop(0)
+            # set_crop/set_enhance 等有效进展会打断 erase↔undo 循环计数。
+            if name not in {"erase", "undo"}:
+                self._erase_undo_cycles = 0
+            self._erase_capacity_high = (
+                len(self._plan.erasures.regions) >= _ERASE_REGION_HINT
+            )
+            self._erase_area_high = (
+                self._plan.erasures.total_area >= _ERASE_AREA_HINT
+            )
+            if name in {
+                "set_crop",
+                "set_rotation",
+                "set_deskew",
+                "set_split",
+                "undo",
+                "reset",
+                "erase",
+            }:
+                self._crop_clean_verified = False
         # 查看类工具不算“有进展”；成功的改图/撤销才清空失败计数。
         if name in _MUTATING_TOOLS or name == "finish":
             self._tool_failures = 0
@@ -1413,6 +1630,7 @@ class ImageEditAgent:
             self._crop_streak = 0
             self._crop_streak_nudged = False
         if name == "set_deskew":
+            self._deskew_calls += 1
             value = float(self._plan.deskew)
             if (
                 self._last_deskew is not None
@@ -1748,6 +1966,12 @@ class ImageEditAgent:
                 else "裁剪已应用；verify_crop 会返回四角和整条边的检查图。"
             )
         payload["plan"] = self._plan.to_dict()
+        crop_calls = self._tool_counts.get("set_crop", 0) + 1
+        if crop.active and crop_calls >= 5:
+            payload["next"] = (
+                "裁剪已经调整多次；如果预览没有切字、没有大块黑边，"
+                "不要再追很小的边线偏差，先 set_enhance 或直接 finish。"
+            )
         notes = [self._outside_note()]
         if self._mode == "layout":
             notes.append(
@@ -1781,7 +2005,29 @@ class ImageEditAgent:
         self._plan = self._plan.with_deskew(angle)
         self._remember(previous)
         self._emit_draft()
-        return self._preview(f"微调摆正 {self._plan.deskew:.1f}°")
+        result = self._preview(f"微调摆正 {self._plan.deskew:.1f}°")
+        payload = json.loads(result.text)
+        metrics = payload.get("metrics") or []
+        skew = metrics[0].get("skew_deg") if metrics else None
+        next_calls = self._deskew_calls + 1
+        if skew is not None and abs(float(skew)) <= 1.0:
+            payload["next"] = (
+                "当前残余倾斜已经 ≤1°，打印基本看不出来；不要再 "
+                "set_deskew，继续裁剪/增强或 finish。"
+            )
+        elif next_calls >= 2:
+            payload["next"] = (
+                f"deskew 已经调了 {next_calls} 次；继续正反微调不会更准。"
+                "保留当前角度，不要再 set_deskew；先 set_enhance，"
+                "预览可打印就 finish。"
+            )
+        else:
+            payload["next"] = (
+                "set_deskew 使用绝对角度；只在预览明显倾斜时再调一次，"
+                "最多调 2 次，之后保留当前角度。"
+            )
+        result.text = _json(payload)
+        return result
 
     def _tool_set_split(self, arguments: dict[str, Any]) -> _ToolResult:
         self._require_printable()
@@ -2029,6 +2275,17 @@ class ImageEditAgent:
         if not 1 <= page <= page_count:
             raise ValueError(f"页码必须在 1~{page_count} 之间（当前 {page_count} 页）")
         regions = [EraserRegion.create(page, box) for box in raw_boxes]
+        # 贴边的大框通常是纸边/背景，不是“小污点”；记下来，本轮工具执行
+        # 完后追加提示，引导模型改用 set_crop（不拒绝、不强制）。
+        large_edge_area = 0.0
+        for region in regions:
+            x0, y0, x1, y1 = region.box
+            area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+            touches_edge = (
+                x0 <= 0.01 or y0 <= 0.01 or x1 >= 0.99 or y1 >= 0.99
+            )
+            if touches_edge and area >= _ERASE_LARGE_EDGE_AREA:
+                large_edge_area = max(large_edge_area, area)
         # 先按原图分辨率生成“擦除前 | 擦除后”对比，并检查框内是否有文字。
         # 有风险时不再硬拒绝（会把模型锁死在反复擦除上），而是把风险数字
         # 和前后对比一起返回，由模型看图决定是否 undo。
@@ -2037,6 +2294,10 @@ class ImageEditAgent:
         self._plan = self._plan.with_erasures(
             self._plan.erasures.extended(regions, max_page=page_count)
         )
+        if large_edge_area > 0:
+            self._large_edge_erase_area = max(
+                self._large_edge_erase_area, large_edge_area
+            )
         self._remember(previous)
         self._emit_draft()
         result = self._preview("擦除")
@@ -2095,7 +2356,9 @@ class ImageEditAgent:
                 )
                 parts.append(f"{side} 边证据不一致{support_text}，不要只按偏移移动")
                 continue
-            if abs(offset) < 0.008:
+            # 2%~3% 内的纸边偏差打印基本看不出来；反复追边只会让 Agent 不收敛。
+            # 只有超过 3% 的稳定偏移才提示模型考虑移动。
+            if abs(offset) < 0.03:
                 continue
             direction = "向外" if offset > 0 else "向内"
             parts.append(f"{side} {direction} {abs(offset):.3f}（证据一致）")
@@ -2128,8 +2391,31 @@ class ImageEditAgent:
                 " edge_stats 给出每条边最近的局部边缘偏移和内外亮度；"
                 "stable=false 的边强梯度不一致（阴影/邻页/文字），"
                 "不要只按它的 edge_offset 移动；stable=true 且偏移超过 "
-                "0.008 才值得考虑。它可能是纸边/阴影/书壳，结合 show_crop "
+                "0.03 才值得考虑。它可能是纸边/阴影/书壳，结合 show_crop "
                 "预览决定是否移动，不要用 erase 描边。"
+            )
+        significant_edge = False
+        for item in edge_stats:
+            if item.get("stable", True) is False:
+                continue
+            try:
+                offset = float(item.get("edge_offset") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if abs(offset) >= 0.03:
+                significant_edge = True
+                break
+        self._crop_clean_verified = not edge_warnings and not significant_edge
+        if self._crop_clean_verified:
+            note += (
+                " 没有切字/黑块，也没有超过 3% 的稳定边偏移：边线检查通过。"
+                + (
+                    "裁剪和增强都已就位，已经达到可打印标准，直接 finish，"
+                    "不要继续 set_crop 微调。"
+                    if self._plan.enhance.active
+                    else "接下来先 set_enhance 做白底/去阴影，增强后直接 "
+                    "finish，不要再反复调裁剪。"
+                )
             )
         if self._mode == "page" and self._source_padding > 0:
             note += (
@@ -2213,13 +2499,15 @@ class ImageEditAgent:
         if self._plan.crop.active:
             edge_stats = crop_edge_stats(self._require_path(), self._plan)
             edge_summary = self._edge_summary(edge_stats)
-            suggested_corners = suggest_corners_from_stats(
-                self._plan, edge_stats
+            suggested_corners = (
+                None
+                if edge_summary == "没有稳定且超过阈值的边偏移"
+                else suggest_corners_from_stats(self._plan, edge_stats)
             )
             note += (
                 " edge_stats 里 stable=false 的边强梯度不一致（阴影/邻页/"
                 "文字），suggested_corners 不会移动这些边；只有 stable=true "
-                "且偏移超过 0.008 的边才会进入候选。如果 edge_summary 显示"
+                "且偏移超过 0.03 的边才会进入候选。如果 edge_summary 显示"
                 "“没有稳定且超过阈值的边偏移”，继续移动通常没有依据，"
                 "以预览里是否切字为准。"
             )

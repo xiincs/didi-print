@@ -74,8 +74,8 @@ image:
   ai_review: true
   ai_timeout_seconds: 600      # 单张图片 Agent 的总预算
   ai_max_steps: 60             # 最多多少次模型决策（裁剪+拆页+验收通常 6~10 步）
-  # 图片 Agent 已关闭 DeepSeek 思考模式；8192 留给工具调用和长计划，
-  # 避免 finish_reason=length。
+  # 图片整理保留 DeepSeek 思考（空间判断需要）；8192 留给工具调用和长计划，
+  # 避免 finish_reason=length。关闭思考会过度裁剪。
   ai_max_output_tokens: 8192
   ai_max_pages: 4              # 一张图最多拆成几页
   ai_max_image_edge: 2048      # 发送给模型的长边上限；0 = 原图；zoom/verify 仍看原图
