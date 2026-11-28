@@ -104,7 +104,9 @@ watch(
       .join('|'),
   () => {
     if (props.open && !saving.value && !cornerFile.value && !zoomFile.value) {
-      void load();
+      // AI 处理中 revision 会频繁变化：静默刷新，保持当前网格和图片，
+      // 等新预览加载完再替换，避免整屏回到 loading 状态。
+      void load(true);
     }
   },
 );
@@ -122,13 +124,35 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-async function load(): Promise<void> {
+function preloadImage(src: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve();
+      return;
+    }
+    const image = new Image();
+    // 预览接口都在本机；加超时兜底，避免单张图卡住界面刷新。
+    const finish = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 2000);
+    image.onload = finish;
+    image.onerror = finish;
+    image.src = src;
+  });
+}
+
+async function load(soft = false): Promise<void> {
   const seq = ++requestSeq;
-  reports.value = {};
-  failedPreviews.value = {};
+  if (!soft) {
+    // 首次打开才清空并显示 loading；AI 后台刷新保持当前内容。
+    reports.value = {};
+    failedPreviews.value = {};
+    changed.value = false;
+    loading.value = true;
+  }
   error.value = '';
-  changed.value = false;
-  loading.value = true;
   try {
     const results = await Promise.all(
       images.value.map(async (file) => {
@@ -180,9 +204,28 @@ async function load(): Promise<void> {
     if (seq !== requestSeq) {
       return;
     }
-    reports.value = Object.fromEntries(results);
+    const nextReports = Object.fromEntries(results);
+    // 先把新版本的每一页预加载好，再替换 src，避免图片短暂空白。
+    const preloads: Promise<void>[] = [];
+    for (const file of images.value) {
+      const report = nextReports[file.id];
+      if (!report) {
+        continue;
+      }
+      const count = report.analyzed
+        ? Math.max(1, report.page_count || 1)
+        : 1;
+      for (let page = 1; page <= count; page += 1) {
+        preloads.push(preloadImage(previewUrl(file, report, page)));
+      }
+    }
+    await Promise.all(preloads);
+    if (seq !== requestSeq) {
+      return;
+    }
+    reports.value = nextReports;
   } finally {
-    if (seq === requestSeq) {
+    if (seq === requestSeq && !soft) {
       loading.value = false;
     }
   }
@@ -272,7 +315,7 @@ function closeZoom(): void {
 }
 
 async function onCornersSaved(): Promise<void> {
-  await load();
+  await load(true);
   changed.value = true;
 }
 
@@ -434,12 +477,13 @@ function markFailed(fileId: string): void {
           <p v-if="error" class="error-line">{{ error }}</p>
 
           <div class="scroll-body">
-            <div v-if="loading" class="loading-block">
-              <LoadingSpinner :size="30" label="正在检查图片" />
-              <p>正在看看每张图片需不需要调整…</p>
-            </div>
+            <Transition name="review-fade" mode="out-in">
+              <div v-if="loading" key="loading" class="loading-block">
+                <LoadingSpinner :size="30" label="正在检查图片" />
+                <p>正在看看每张图片需不需要调整…</p>
+              </div>
 
-            <div v-else class="review-grid">
+              <div v-else key="grid" class="review-grid">
               <article v-for="(file, index) in images" :key="file.id" class="review-card">
                 <div class="thumb">
                   <div
@@ -590,7 +634,8 @@ function markFailed(fileId: string): void {
                   <p v-else class="issue">分析还没完成，稍后再看看。</p>
                 </div>
               </article>
-            </div>
+              </div>
+            </Transition>
           </div>
 
           <footer class="modal-foot">
@@ -985,6 +1030,16 @@ function markFailed(fileId: string): void {
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
+}
+
+.review-fade-enter-active,
+.review-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.review-fade-enter-from,
+.review-fade-leave-to {
+  opacity: 0;
 }
 
 .review-modal-enter-active,

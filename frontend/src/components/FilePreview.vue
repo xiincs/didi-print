@@ -81,23 +81,55 @@ watch(
   () => props.file?.image?.revision,
   (next, previous) => {
     if (next && next !== previous) {
-      void loadPages();
+      // AI 处理中 revision 会频繁变化。静默刷新，保留当前预览，
+      // 等新图预加载完成后再替换，避免整块预览闪一下。
+      void loadPages(true);
     }
   },
 );
 
-async function loadPages(): Promise<void> {
+function preloadImage(src: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve();
+      return;
+    }
+    const image = new Image();
+    // 预览接口都在本机；加超时兜底，避免单张图卡住界面刷新。
+    const finish = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 2000);
+    image.onload = finish;
+    image.onerror = finish;
+    image.src = src;
+  });
+}
+
+async function loadPages(soft = false): Promise<void> {
   const file = props.file;
-  page.value = 1;
-  pageCount.value = 0;
-  error.value = '';
-  report.value = null;
-  variant.value = 'processed';
   if (!file) {
+    page.value = 1;
+    pageCount.value = 0;
+    error.value = '';
+    report.value = null;
+    variant.value = 'processed';
+    loading.value = false;
     return;
   }
   const seq = ++requestSeq;
-  loading.value = true;
+  if (!soft) {
+    page.value = 1;
+    pageCount.value = 0;
+    error.value = '';
+    report.value = null;
+    variant.value = 'processed';
+    loading.value = true;
+  } else {
+    // 软刷新不清空旧 report/页数/缩放，界面保持可读。
+    error.value = '';
+  }
   try {
     if (file.kind === 'image') {
       let imageReport: ImageReport | null = null;
@@ -109,16 +141,58 @@ async function loadPages(): Promise<void> {
       if (seq !== requestSeq) {
         return;
       }
-      report.value = imageReport;
       if (imageReport?.analyzed) {
-        pageCount.value = imageReport.page_count;
-        variant.value = imageReport.mode === 'original' ? 'original' : 'processed';
+        const count = Math.max(1, imageReport.page_count);
+        const nextPage = Math.min(Math.max(1, page.value), count);
+        const targetVariant = soft
+          ? variant.value
+          : imageReport.mode === 'original'
+            ? 'original'
+            : 'processed';
+        // 先预加载新版本，再切换 src，避免浏览器短暂显示空白。
+        await preloadImage(
+          api.filePageUrl(
+            file.id,
+            nextPage,
+            undefined,
+            targetVariant,
+            imageReport.revision,
+          ),
+        );
+        if (seq !== requestSeq) {
+          return;
+        }
+        page.value = nextPage;
+        pageCount.value = count;
+        variant.value = targetVariant;
+        report.value = imageReport;
       } else {
         const info = await api.filePages(file.id).catch(() => null);
         if (seq !== requestSeq) {
           return;
         }
-        pageCount.value = info?.page_count || file.pages || 1;
+        const count = info?.page_count || file.pages || 1;
+        const nextPage = Math.min(Math.max(1, page.value), Math.max(1, count));
+        if (imageReport) {
+          await preloadImage(
+            api.filePageUrl(
+              file.id,
+              nextPage,
+              undefined,
+              variant.value,
+              imageReport.revision,
+            ),
+          );
+          if (seq !== requestSeq) {
+            return;
+          }
+        }
+        pageCount.value = count;
+        page.value = nextPage;
+        // 软刷新拿不到 report 时保留旧内容，避免预览被清空。
+        if (imageReport || !soft) {
+          report.value = imageReport;
+        }
       }
     } else {
       const info = await api.filePages(file.id);
@@ -128,7 +202,8 @@ async function loadPages(): Promise<void> {
       pageCount.value = info.page_count;
     }
   } catch (value) {
-    if (seq === requestSeq) {
+    // 软刷新失败时保留旧预览，不把整块区域切到错误态。
+    if (seq === requestSeq && !soft) {
       error.value = value instanceof Error ? value.message : String(value);
     }
   } finally {
@@ -155,7 +230,8 @@ const pageSrc = computed(() => {
 });
 
 // 切换文件、页码或原图/AI 版本后，缩放状态回到默认。
-watch(pageSrc, () => {
+// revision 变化（AI 正在处理）不重置缩放，否则预览会反复跳回 100%。
+watch([() => props.file?.id, page, variant], () => {
   resetView();
 });
 
@@ -453,15 +529,17 @@ const summary = computed(() => {
           draggable="false"
           @error="onImageError"
         />
-        <div
-          v-if="aiWorking && !error && effectivePageCount > 0"
-          class="ai-preview-overlay"
-          aria-live="polite"
-        >
-          <div class="ai-preview-center">
-            <strong>{{ aiWorkingText }}</strong>
+        <Transition name="status-fade">
+          <div
+            v-if="aiWorking && !error && effectivePageCount > 0"
+            class="ai-preview-overlay"
+            aria-live="polite"
+          >
+            <div class="ai-preview-center">
+              <strong>{{ aiWorkingText }}</strong>
+            </div>
           </div>
-        </div>
+        </Transition>
         <div v-if="canZoom" class="zoom-tools" @pointerdown.stop @dblclick.stop>
           <button
             type="button"
@@ -719,6 +797,17 @@ const summary = computed(() => {
   font-weight: 600;
   line-height: 1.4;
   color: #2f6fd0;
+}
+
+.status-fade-enter-active,
+.status-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.status-fade-enter-from,
+.status-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 @media (prefers-reduced-motion: reduce) {
