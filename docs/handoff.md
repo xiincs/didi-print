@@ -3,17 +3,19 @@
 - 日期：2026-11-24
 - 初始骨架提交：`a3e3ff5`（`chore: scaffold didi-print desktop app`）
 - 分支：`main`；本地仓库，尚无远端
-- 当前阶段：**可运行的骨架**，不是 M1 完整 MVP
+- 写作时阶段：**可运行的骨架**，不是 M1 完整 MVP（后续已完成并交付）
 - 必读：`README.md`、`docs/requirements.md`、本文件
+
+> 历史材料：本文记录 2026-11-24 至 2026-11-28 的开发交接与检查清单。项目已于 v0.1.8 交付使用；当前状态以 README 为准。文中“未完成”“下一步”等表述反映写作当时的情况，不一定仍然成立。
 
 > 给下一个会话的 Claude：
 > 1. 先读 `README.md`、`docs/requirements.md` 和本文件，不要从零重新设计。
 > 2. 先跑第 3 节基线命令，再按第 4 节检查 UI/功能/本机能力。
 > 3. 未经用户明确同意，不要发起 DeepSeek 真实 API 调用或真实打印；不要读取/上传真实作业。
 > 4. 发现 UI/功能问题先记录证据（截图、API JSON、日志），再决定修复顺序。
-> 5. 打印主链路仍是最大缺口，详见第 2.2 节与第 7 节。
+> 5. 写作时打印主链路仍是最大缺口，详见第 2.2 节与第 7 节。
 
-本文档面向下一次开发会话，重点是：**先检查 UI 样式与功能，再补打印主链路**。请先按第 1 节把环境跑起来，再按第 4 节逐项验收。
+本文档是当时的交接记录，重点是：**先检查 UI 样式与功能，再补打印主链路**。请先按第 1 节把环境跑起来，再按第 4 节逐项验收；当前状态以 README 为准。
 
 ---
 
@@ -181,7 +183,7 @@ npm run prepare:desktop-skill   # 首次/更新后安装内置桌面 skill（ven
 cd backend
 .\.venv\Scripts\Activate.ps1
 pytest -q
-# 期望：143 passed（当前基线；后续增加测试数量会变化）
+# 写作时为 143 passed；2026-11-28 已增至 236 项，均通过
 ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
 # 期望：All checks passed!
 
@@ -423,7 +425,7 @@ cd backend
 
 - `scripts/seed-demo.py`：生成 PDF/图片/DOCX 并入库。
 - `scripts/mock-print-demo.py`：注入 Mock 状态并提交打印任务，验证落库/记录页。
-- `scripts/collect-home-env.ps1`：家中电脑环境采集。
+- `scripts/collect-home-env.ps1`：家庭电脑环境采集。
 - `scripts/build-backend.ps1`：PyInstaller onedir 构建（已实测；含 pydantic_ai/genai-prices 元数据，PowerShell 5.1 需 UTF-8 BOM）。
 - `sim/fake_wechat/`、`sim/fixtures/`、`sim/printer_state.example.json`：测试素材位置。
 
@@ -474,8 +476,8 @@ cd backend
 
 - 家中打印机是否 HP LaserJet M1005；彩色/双面/纸张能力。
 - 真实作业照片样本（倾斜/阴影/双页/HEIC），用于校准图片检测阈值。
-- 家里微信版本、实际数据目录、自动下载开关、班级群文件噪音。
-- 妈妈手机系统（iOS/Android）、是否接受局域网书签/扫码。
+- 家里微信版本、实际数据目录、自动下载开关、家长群文件噪音。
+- 家长手机系统（iOS/Android）、是否接受局域网书签/扫码。
 - DeepSeek 账号额度与 Search API 权限：已验证 `POST /v1/tools/search` 可用；官方计费为每 1000 次成功请求 5 元，另有模型 token 费用，QPS 100。
 - 定制打印 Agent 每次生成都会调用 LLM；需要确认可接受的使用频率与费用。
 - 是否安装 Tailscale/ZeroTier 做可选远程运维；不做端口映射。

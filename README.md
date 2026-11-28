@@ -1,26 +1,98 @@
 # 滴滴打印（didi-print）
 
-家庭打印助手：微信里收到的作业自动出现在屏幕上，家人点一下或说一句话即可打印；也支持「打印《静夜思》注音版」这类个性化内容。
+家庭打印助手：微信里收到的作业自动出现在屏幕上，家人点一下或说一句话即可打印；也可以直接说「打印《静夜思》注音版」，让 AI 生成内容、排版、预览后再打印。
 
-- 需求规格：[docs/requirements.md](docs/requirements.md)
-- 界面原型：[docs/原型图-v1.png](docs/原型图-v1.png)
-- 开发交接：[docs/handoff.md](docs/handoff.md)（下轮 UI/功能/本机检查清单）
-- 当前阶段：**M1 骨架 + 打印主链路已通 Mock + 定制打印 Agent 可用 + 图片 AI 判断/整理 + 文件传输助手纯文本获取**
+![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 
-## 关键决策
+> “滴滴打印”是项目名称，与滴滴出行及其关联公司无关。项目面向家庭局域网和自有设备，不建议暴露到公网。
 
-| 层 | 选型 | 说明 |
-|---|---|---|
-| 桌面壳 | **Electron** | 大屏打印助手、开机自启、托盘/全屏、后端进程托管 |
-| 本地后端 | **Python 3.13 + FastAPI + uvicorn** | 文件监听、文档转换、图片处理、打印、SQLite |
-| Agent 运行时 | **PydanticAI 2.x（DeepSeek Provider）** | 工具调用、结构化输出、规则兜底；模型 `deepseek-flash` |
-| 前端 | **Vue 3 + Vite + TypeScript** | 同一套页面用于 Electron 大屏和手机局域网浏览器 |
-| 数据 | SQLite + 本地文件目录 | 作业文件不出局域网 |
-| 文档转换 | Word COM（开发机）/ LibreOffice portable（家里） | 不依赖 WPS 会员 |
-| 图片整理 | **DeepSeek 视觉 Agent + 本地确定性渲染** | 所有图片先由 Agent 判断；学习内容由 Agent 调工具旋转/裁剪/拆 1~4 页/调对比度锐度；白底黑字数字图不优化；非学习内容默认收起。原图会发给 DeepSeek（可配置关闭） |
-| 打印 | Mock 后端 + SumatraPDF/Windows 队列 | 开发机已接 HP LaserJet M1005，真机链路已验证 |
+![首页](docs/image/1-home.png)
 
-### 运行拓扑
+## 这是什么
+
+一台开机即用的家庭打印盒子。电脑上的微信保持登录，老师发到家长群的文件、图片会自动进入打印助手；家人不需要找目录、另存为、调参数，选好文件点“开始打印”即可。
+
+除了微信文件，也可以：
+
+- 用自然语言生成古诗注音、口算题、田字格、课程表、单词表等定制内容；
+- 从“文件传输助手”读取老师最后发的一条纯文本，自动排版打印；
+- 在手机浏览器里打开同一套页面，在另一个房间查看和确认打印。
+
+所有文件处理、图片整理、打印都在本机完成。需要联网的只有 DeepSeek：对话、图片判断和古诗搜索。
+
+## 功能
+
+### 微信作业自动出现
+
+- 自动探测微信 3.x / 4.x 的接收目录，支持 OneDrive 重定向和微信自定义保存位置。
+- 文件写入稳定后入库，按 SHA-256 去重；不修改、不删除微信原文件。
+- 微信图片 `.dat` 缓存本地解码，支持 4.x V1/V2 和 3.x 旧版；实况照片用 ffmpeg 取静态帧。
+- 手动收件箱兜底：把文件放进 `backend/data/inbox` 也能打印。
+
+### 图片 AI 整理
+
+所有图片先交给 DeepSeek 视觉 Agent 判断，再决定是否整理：
+
+| 分类 | 处理 |
+|---|---|
+| `clean` | PDF/软件截图式纯数字文档，不优化，按原图 |
+| `printable` | 纸上的内容：打印/手写作业、试卷、笔记、草稿、练字、通知；自动旋转、裁剪、摆正、拆 1~4 页、调对比度/锐度、白底去阴影 |
+| `other` | 自拍、食物、无关截图；默认收起，可在「查看全部图片」中显示 |
+| `unreadable` / `uncertain` | 停止优化，提示重拍或确认 |
+
+Agent 每次改图都会看渲染预览；最终编辑计划落库，预览和打印只重放计划，不再调用模型。模型失败或超时回退原图。打印时如果还有图片在整理，会弹窗让家人选择“等待优化”或“直接打印当前效果”。
+
+### 打印
+
+- PDF、Word、图片合成单一 PDF，支持页码选择、倒序、横竖向、份数、颜色、单双面、缩放。
+- Mock 后端用于开发；Windows 后端经 SumatraPDF 提交到 Windows 打印队列。
+- 提交前检查脱机、缺纸、卡纸、错误；队列清空后显示完成，并提醒到打印机旁确认。
+- 首页一键打印不经过确认卡；对话路径保留确认令牌，避免说错一句话打错文件。
+
+### 定制打印
+
+- 自然语言生成结构化文档：标题、段落、列表、表格、注音、田字格、分页。
+- Agent 根据场景选择字体、字号、页码和版式，支持多轮修改。
+- 古诗原文通过 DeepSeek Search API 检索，不靠模型记忆；拼音用 `pypinyin` 加常见古诗多音字覆盖表。
+- HTML/CSS 注音排版，Edge headless 生成 PDF；预览满意后再打印。
+
+### 从文件传输助手读取纯文本
+
+老师只在群里发一段文字时，家人在手机微信把消息转发到“文件传输助手”。电脑端点击「获取文件传输助手内容」后：
+
+1. 内置 `computer-use-mcp` skill 启动本地 MCP server；
+2. DeepSeek computer-use Agent 自己看窗口、OCR、截图，执行“唤出微信 → 打开文件传输助手 → 滚到底部 → 右键最后一条 → 点复制”；
+3. 校验剪贴板序列号变化，读取原文；
+4. 交给定制打印 Agent 排版、预览、打印。
+
+模型不可用时回退本地确定性步骤。只读、不读微信数据库、不注入进程、不发消息、不启动第二个微信；只在 PC 本机、用户主动点击时触发。
+
+### 手机与桌面
+
+- Electron 大屏窗口，默认最大化，支持全屏 kiosk。
+- 手机浏览器访问 `http://<电脑IP>:8080`，共用同一套页面。
+- 首页固定视口，文件区、预览区、参数区各自滚动。
+- 图片检查单支持缩放拖拽、手动四角、拆分、矩形擦除、用原图、重新优化。
+- AI 整理时显示实时步骤；处理中静默刷新，不闪烁、不模糊图片。
+
+## 截图
+
+> 截图中的作业图片仅用于功能演示，不属于项目代码的许可证范围。
+
+### 文件预览与 AI 整理
+
+![文件预览](docs/image/2-preview.png)
+
+### 页码选择
+
+![页码选择](docs/image/3-select-page.png)
+
+### 定制打印
+
+![定制打印](docs/image/4-custom-made.png)
+
+## 工作方式
 
 ```text
 Electron(main)
@@ -34,44 +106,18 @@ Electron(main)
 手机浏览器 ── 局域网 http://<电脑IP>:8080 ──> 同一套页面
 ```
 
-开发模式下 Electron 加载 Vite dev server（5173），Vite 把 `/api`、`/ws` 代理到后端；生产模式下 Electron 直接加载后端托管的静态页面，手机访问也走同一个地址。
+开发模式下 Electron 加载 Vite dev server（5173），Vite 把 `/api`、`/ws` 代理到后端；生产模式下 Electron 直接加载后端托管的静态页面。
 
-## 目录结构
+## 快速开始
 
-```text
-didi-print/
-├─ backend/                  # Python 本地服务
-│  ├─ app/
-│  │  ├─ main.py             # 进程入口（uvicorn）
-│  │  ├─ config.py           # YAML 配置加载与校验
-│  │  ├─ runtime.py          # 运行时容器（DB/服务/事件总线）
-│  │  ├─ agent/              # PydanticAI Agent、工具、规则兜底、状态机
-│  │  ├─ watcher/            # 微信目录监听、稳定检测、.dat 解码适配
-│  │  ├─ ingest/             # 类型白名单、SHA-256 去重、工作区入库
-│  │  ├─ imagepipe/          # 方向/裁边/去阴影/质量评估 → PDF
-│  │  ├─ docpipe/            # Word COM / LibreOffice / Remote / Mock 转换
-│  │  ├─ content/            # 古诗检索、拼音、注音模板、内容工作台
-│  │  ├─ desktop/            # 用户主动触发的只读桌面自动化（文件传输助手）
-│  │  ├─ renderer/           # HTML → PDF（Edge headless）、缩略图
-│  │  ├─ printing/           # 打印后端抽象、Mock、Windows/SumatraPDF
-│  │  ├─ storage/            # SQLite 连接、模型、仓储
-│  │  ├─ web/                # FastAPI 路由、WebSocket、鉴权、静态页面
-│  │  ├─ ops/                # 清理、诊断、签名更新（后续）
-│  │  └─ utils/              # Windows/时间等通用工具
-│  ├─ tests/
-│  ├─ config.example.yaml
-│  └─ pyproject.toml
-├─ frontend/                 # Vue 3 + Vite 源码（构建到 backend/app/web/static）
-├─ electron/                 # Electron main / preload（TypeScript）
-├─ sim/                      # 模拟微信目录、打印状态、测试素材
-├─ scripts/                  # 家用电脑环境采集、安装/更新脚本
-├─ vendor/                   # SumatraPDF / LibreOffice 二进制（默认不提交）
-├─ docs/                     # 需求与原型
-├─ package.json              # Electron + 前端工作区脚本
-└─ electron-builder.yml
-```
+### 环境要求
 
-## 本地开发
+- Windows 10/11
+- Python 3.13
+- Node.js 24
+- 微信 PC 客户端（长期登录，开启文件/图片自动下载）
+- 可选：Microsoft Edge（HTML → PDF）、LibreOffice（Word/PPT/Excel → PDF）、SumatraPDF（真实打印）
+- DeepSeek API 密钥（图片 AI、对话、古诗搜索需要）
 
 ### 1. 后端
 
@@ -84,7 +130,13 @@ copy config.example.yaml config.yaml     # 首次运行
 python -m app                            # http://127.0.0.1:8080/healthz
 ```
 
-本机已接 HP LaserJet M1005 时，`backend/config.yaml` 的最小改动：
+DeepSeek 密钥只从环境变量读取，不写入仓库：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-..."
+```
+
+真机打印时，`backend/config.yaml` 至少改这些：
 
 ```yaml
 print:
@@ -93,29 +145,9 @@ print:
   sumatra_path: "../vendor/SumatraPDF/SumatraPDF.exe"
 ```
 
-SumatraPDF 3.6.1 便携版解压到 `vendor/SumatraPDF/`（该目录默认不提交 Git）。
+SumatraPDF 便携版解压到 `vendor/SumatraPDF/`（该目录默认不提交 Git）。
 
-DeepSeek 密钥只从环境变量读取，不写入仓库：
-
-```powershell
-$env:DEEPSEEK_API_KEY = "sk-..."
-```
-
-测试与检查：
-
-```powershell
-cd backend
-.\.venv\Scripts\Activate.ps1
-pytest -q
-ruff check app tests run_backend.py
-```
-
-开发阶段默认**不自动监听真实微信目录**；需要联调时：
-
-```powershell
-$env:DIDI_PRINT_WATCH = "1"
-python -m app
-```
+开发阶段默认监听微信目录；临时关闭用 `DIDI_PRINT_WATCH=0`。
 
 ### 2. 前端 + Electron
 
@@ -126,20 +158,18 @@ npm run dev
 
 `npm run dev` 会启动 Vite（5173）和 Electron；Electron 自动拉起 `backend/.venv/Scripts/python -m app`。若已单独运行后端，可设置 `DIDI_PRINT_SKIP_BACKEND=1` 避免重复启动。
 
-国内网络下载 Electron 二进制慢或失败时，先设置镜像再安装：
+国内网络下载 Electron 二进制慢时，先设置镜像：
 
 ```powershell
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 npm install
-# 若 node_modules/electron 下没有 dist，可手动执行：
-npx install-electron
 ```
 
 常用命令：
 
 ```powershell
 npm run dev:web        # 只启动前端
-npm run dev:backend    # 手动启动后端（调试 API）
+npm run dev:backend    # 手动启动后端
 npm run build          # 构建前端并编译 Electron 主进程
 npm run build:backend  # PyInstaller 构建 onedir 后端（需安装 .[packaging]）
 npm run dist           # 前端 + Electron + PyInstaller + NSIS 安装包
@@ -147,112 +177,135 @@ npm run dist           # 前端 + Electron + PyInstaller + NSIS 安装包
 
 ### 3. 打包 Windows 安装包
 
-首次打包先安装 PyInstaller：
-
 ```powershell
 cd backend
 .\.venv\Scripts\python -m pip install -e ".[packaging]"
 cd ..
-```
-
-然后一条命令完成全部产物：
-
-```powershell
 npm run dist
 ```
 
-产物：
+产物在 `release/`：
 
-- `release\滴滴打印-0.1.4-x64.exe`：NSIS 安装包（当前未签名，首次运行可能触发 SmartScreen 提示）
-- `release\win-unpacked\滴滴打印.exe`：免安装版；双击后 Electron 自动启动内置后端并打开界面
-- `release\win-unpacked\resources\backend\didi-print-backend.exe`：PyInstaller onedir 后端
+- `滴滴打印-<version>-x64.exe`：NSIS 安装包（未签名，首次运行可能触发 SmartScreen）
+- `win-unpacked/滴滴打印.exe`：免安装版
 
-打包后的启动关系：
+安装版的数据目录在 `%APPDATA%\滴滴打印\data`，配置在 `%APPDATA%\滴滴打印\config.yaml`，升级安装不会覆盖。首次启动会写入当前用户的登录自启项；设置 `DIDI_PRINT_NO_AUTOSTART=1` 可跳过。
 
-```text
-双击 滴滴打印.exe
-  └─ Electron 主进程
-       ├─ 启动 resources\backend\didi-print-backend.exe（端口 8080）
-       ├─ 等待 /healthz 就绪
-       └─ 打开 http://127.0.0.1:8080/（前端静态文件由后端托管）
-```
-
-数据目录在打包版使用 Electron 的 userData（`%APPDATA%\滴滴打印\data`），不会写入安装目录。
-
-配置也放在 userData：首次启动会把安装包内的 `config.default.yaml`（源文件 `backend/config.packaged.yaml`）复制为 `%APPDATA%\滴滴打印\config.yaml`，之后每次启动都读这一份，升级安装不会覆盖。安装版默认 `print.backend=windows` 且 `printer_name` 留空；后端会自动选择一台真实打印机（排除 `Microsoft Print to PDF`、OneNote、Fax 等虚拟队列），找不到时给出中文提示而不是静默“打印成功”。`vendor/` 会随安装包复制到 `resources/vendor`，后端会自动找到其中的 SumatraPDF 和 LibreOffice，无需写死安装路径。
-
-安装版还做了三件事：
-
-- **内置 DeepSeek 密钥**：打包前运行 `npm run build:secrets`（读取 `DEEPSEEK_API_KEY`，写入被 git 忽略的 `vendor/app-secrets.json`），Electron 启动后端时通过环境变量注入。安装包内含明文密钥，仅限自己的家用电脑，不要外传。
-- **内置 LibreOffice portable**：放在 `vendor/LibreOffice`，家里没有 Office 也能把 Word/PPT/Excel 转成 PDF。
-- **开机自启**：安装版首次启动会写入当前用户的登录自启项；设置 `DIDI_PRINT_NO_AUTOSTART=1` 可跳过。
-
-### 微信文件没有出现在新电脑上？
-
-微信只把本机登录后收到/打开过的文件写到本地目录，旧聊天记录不会自动搬到新电脑。登录后仍不同步时，按顺序检查：
-
-- 应用每 30 秒会自动重新探测微信目录，所以“应用先开机、微信后登录”也能自动接管；设置页「微信文件」会显示实际监听目录，可点「重新检测」立即触发。
-- Windows 的「文档」若被 OneDrive 重定向（`OneDrive\文档`）或改到其他盘，程序会通过系统「已知文件夹」接口定位真实位置，不再只认 `%USERPROFILE%\Documents`。
-- 微信「设置 → 文件管理」改过保存位置时，程序会读取微信 4.x 的保存位置配置，并浅扫描固定磁盘兜底。
+`vendor/` 会整体复制到 `resources/vendor`。SumatraPDF、LibreOffice 和 desktop skill 放进去后，后端会自动查找，不需要写死安装路径。
 
 ### 4. 仅浏览器调试
 
 ```powershell
 npm run build:web      # 或 npm run dev:web
-# 构建后直接打开 http://127.0.0.1:8080
-# 开发模式打开 http://127.0.0.1:5173 ，/api 会代理到 8080
+# 构建后打开 http://127.0.0.1:8080
+# 开发模式打开 http://127.0.0.1:5173 ，/api 代理到 8080
 ```
 
-## 约定
+## 配置
 
-- **不提交** `backend/config.yaml`、`.env`、API Key、作业文件、`data/` 和构建产物。
-- 所有 HTTP API 位于 `/api/*`；健康检查 `/healthz`；WebSocket `/ws/events`。
-- 任何打印动作都必须先确认；Agent 只能调用白名单工具，不执行 shell。
-- 文件名、文档内容一律视为数据，不执行其中的「指令」。
-- 作业文件默认不出局域网；发送给 DeepSeek 的只有用户对话和必要元数据/古诗标题。
-- 配置修改后校验 `backend/app/config.py`；密钥不进 YAML。
+配置优先级：`DIDI_PRINT_CONFIG` 指定的 YAML > `backend/config.yaml` > `config.example.yaml`。
 
-## 当前骨架状态
+常用字段：
 
-已建立并验证：
+```yaml
+app:
+  host: 0.0.0.0          # 手机需要局域网访问
+  port: 8080
+  lan_only: true         # 仅允许私网地址
 
-- 目录边界、配置模型（YAML + pydantic 校验）、SQLite schema/仓储、结构化日志。
-- FastAPI 应用、`/healthz`、文件列表/缩略图、聊天、打印机状态、WebSocket 事件总线。
-- PydanticAI 2.73 Agent 工厂（DeepSeek `deepseek-flash`）、7 个白名单工具、规则兜底、确认状态机与令牌失效。
-- Mock 打印后端（PDF + job.json + 状态注入）、Windows/SumatraPDF 后端。
-- **打印主链路**：PDF/图片/Word → 单一 PDF（PyMuPDF 合并、页码、横竖向）→ Mock 提交 + 落库 + 幂等。
-- **真机打印（2026-11-26 实测）**：HP LaserJet M1005（USB001，A4/黑白/无自动双面）经 SumatraPDF 3.6.1 → Windows 打印队列；首页直打、队列清空 → `completed`、WebSocket `print.updated` 均已验证；脱机/缺纸/卡纸在提交前直接给出中文提示。
-- **定制打印 Agent**：自然语言 → 通用结构化文档（文本/拼音/列表/表格/田字格/分页）→ Edge PDF 预览 → 打印；支持多轮修改。
-- **文件传输助手纯文本获取（v0.6/J9）**：定制打印页点「获取文件传输助手内容」→ 应用内确定性 Agent 调用**随安装包内置的 `computer-use-mcp` 桌面 skill**（MCP 工具：找窗口/截图/右键/点击/读剪贴板/恢复鼠标与前台）→ 只点击右键菜单里的「复制」→ 剪贴板序列号变化后读取 → 本地排版「微信文字」→ Edge PDF 预览 → 打印。微信已开机自启，**不启动第二个微信实例**；微信窗口最小化/在托盘时自动唤出，完全未运行时自动启动（只有残留无窗口进程时也按“未运行”处理）。只取最后一条，非文字（图片/文件/语音/聊天记录）明确提示；不读数据库、不注入进程、不发消息；手机/局域网页面不可触发，只允许本机回环地址调用。Windows OCR 仅用于校验右键菜单文字（不识别作业内容）；不依赖 Claude Code / Codex / LLM / 联网。
-- DeepSeek **Search API**（`POST /v1/tools/search`）联网检索已实测；注意 PydanticAI `WebSearch` 与 DeepSeek Chat 接口不兼容。
-- 微信目录探测、稳定检测、入库去重；微信 4.x 图片 `.dat` 解码（V1/V2，密钥本地推导）；图片不再需要手动设置接收群/会话，由 AI 判断是否为学习内容。
-- **图片 AI 判断与整理**：所有图片入库后第一时间交给 DeepSeek 视觉 Agent。Agent 先分类：
-  - `clean`（**仅限** PDF/软件截图式纯数字文档）→ 不优化，按原图；
-  - `printable`（**任何纸上的内容**：打印或手写的作业、试卷、笔记、草稿、练字、通知）→ 调本地工具旋转、裁剪（原图四角验收）、微调摆正、拆 1~4 页、调对比度/锐度/亮度/白底去阴影；每次修改后看渲染预览再决定下一步；
-  - `other`（自拍/食物/无关截图）→ 直接熔断，默认收起；首页“查看全部图片”可见；
-  - `unreadable/uncertain` → 停止优化，提示重拍或确认。
-  最终编辑计划落库，预览和打印只重放计划，不再调用模型；任何模型失败都回退原图。打印时如果还有图片在整理，会弹窗让家人选择“等待优化”或“直接打印当前效果”。不再需要手动设置接收群/会话。
-- 文档转换后端、古诗注音模板与 Edge PDF 渲染。
-- Vue 3 大屏/手机响应式页面：首页按原型重排（固定视口、模块内滚动）、新增“定制打印”第二页；切图素材在 `frontend/src/assets/proto/`。
-- 后端 143 个测试通过、ruff 无告警、前端 `vue-tsc`/Vite 构建通过。
-- Electron 打包：`npm run dist` 产出 NSIS 安装包；双击启动时 Electron 自动拉起内置后端（2026-11-25 实测）。
+wechat:
+  enabled: true
+  auto_detect: true
+  rescan_seconds: 30
+  desktop_read:
+    use_llm_agent: true  # false = 只用本地兜底步骤
 
-尚未验证 / 未接通：
+image:
+  ai_review: true        # false = 不调用视觉 Agent，按原图打印
+  ai_concurrency: 12     # 低配或额度低时降到 2~3
 
-- Word/LibreOffice 真实作业版式对比；Windows 后端取消任务仍不支持。
-- PIN 配对鉴权尚未接入路由。
-- 微信 `.dat` 已实现：4.x V1/V2（账号密钥本地推导）、3.9 及更早的旧版整文件 XOR；`wxgf` 实况照片需本机 ffmpeg 提取静态画面。
-- 打包版默认 `print.backend=mock`；真机部署需配置 `printer_name` 与 SumatraPDF（`vendor/SumatraPDF` 已放好，默认不提交），LibreOffice 尚未准备。
-- 图片 Agent 的提示词和真实照片效果需继续用作业样张回归；扫描型 PDF 的页级优化、Word/PDF 内嵌图片不修改。图片会发送原图给 DeepSeek（`image.ai_review=false` 可关闭，关闭后按原图打印）。
-- 首页/定制打印页的最终视觉仍需按原型逐项人工验收。
-- 文件传输助手纯文本获取：内置 skill 的启动、工具调用和窗口读取已实测；完整的“右键最后一条 → 复制 → 预览”仍需在微信窗口打开的真实场景下回归。图片/文件/语音/聊天记录作为最后一条的提示、125%/150% 缩放、多显示器、深色模式也待逐项回归；微信升级可能改变布局或菜单文字。
-- 内置桌面 skill 随安装包分发（`npm run prepare:desktop-skill` → `vendor/desktop-skill`，约 30MB）；安装包会变大，需重新打包验证。
+print:
+  backend: mock          # mock | windows
+  printer_name: ""       # 真机建议显式填写
+```
 
-下一步（建议顺序）：
+## 隐私与安全边界
 
-1. UI 按 `docs/原型图-v1.png` 逐项验收并微调（用户负责视觉）。
-2. 微信目录/收件箱真实样本联调：真实班级群、学习内容/非学习内容 AI 判断回归。
-3. 用真实作业照片回归图片 Agent（旋转/裁剪/拆页/增强/非学习内容误判）并校准提示词。
-4. Windows 打印取消/重试与多页回归；Word COM 与 LibreOffice 版式对比。
-5. 定制打印 Agent 质量与费用观察（块类型、超时、失败重试、来源展示）。
-6. PIN 配对、局域网限制、日志/清理、安装与更新。
+- 仅支持 Windows。后端默认监听 `0.0.0.0:8080`，靠 `lan_only` 限制私网访问；**当前没有 PIN 配对**，不要做端口映射或把 8080 暴露到公网。
+- 微信桌面自动化只在用户主动点击「获取文件传输助手内容」时运行；只做“右键最后一条 → 复制 → 读剪贴板”的只读动作，不发送、不删除、不修改消息，不读微信数据库，不注入微信进程。
+- 图片 AI 整理会把图片发给 DeepSeek 视觉 Agent；不接受时设置 `image.ai_review=false`，图片按原图打印。PDF/Word 作业文件默认不上传。
+- 安装包可以内置 DeepSeek 密钥，但这只适合自有设备。公开分发时请让用户自行设置 `DEEPSEEK_API_KEY`，不要把自己的密钥打进安装包。
+- 文件名、文档内容、图片内文字和屏幕文字都按数据处理，不执行其中的指令。
+- 依赖与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
+## 已知限制
+
+- Windows 后端暂不支持取消打印任务；SumatraPDF 不返回 spooler job id。
+- 微信桌面自动化依赖微信 4.x 的窗口布局和右键菜单；微信升级、缩放、多显示器、深色模式可能需要重新回归。
+- 图片 AI 整理的效果依赖真实作业样张；扫描型 PDF 的页级优化、Word/PDF 内嵌图片不修改。
+- Word/LibreOffice 复杂中文版式尚未系统对比；转换后必须预览。
+- 安装包未签名，没有自动更新和签名回滚。
+- 局域网访问没有 PIN 配对，只适合可信的家庭网络。
+
+## 项目结构
+
+```text
+didi-print/
+├─ backend/                  # Python 本地服务（FastAPI + PydanticAI）
+│  ├─ app/
+│  │  ├─ agent/              # 对话 Agent、规则兜底、确认状态机
+│  │  ├─ watcher/            # 微信目录监听、稳定检测、.dat 解码
+│  │  ├─ ingest/             # 白名单、魔数校验、SHA-256 去重
+│  │  ├─ imagepipe/          # 视觉 Agent、编辑计划、确定性渲染
+│  │  ├─ docpipe/            # Word COM / LibreOffice / Mock 转换
+│  │  ├─ printing/           # Mock、Windows/SumatraPDF、PDF 合成
+│  │  ├─ content/            # 古诗检索、拼音、注音、定制文档
+│  │  ├─ desktop/            # 文件传输助手读取、computer-use Agent
+│  │  ├─ renderer/           # HTML → PDF、缩略图
+│  │  ├─ storage/            # SQLite
+│  │  └─ web/                # REST、WebSocket、静态页面
+│  └─ tests/
+├─ frontend/                 # Vue 3 + Vite
+├─ electron/                 # Electron main / preload / overlay
+├─ scripts/                  # 构建、打包、演示数据
+├─ docs/                     # 需求、原型、截图
+├─ vendor/                   # SumatraPDF / LibreOffice（默认不提交）
+└─ electron-builder.yml
+```
+
+## 开发与测试
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+pytest -q
+ruff check app tests run_backend.py ..\scripts\seed-demo.py ..\scripts\mock-print-demo.py
+```
+
+```powershell
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+npm run typecheck:electron
+```
+
+当前基线：后端 236 项测试通过，ruff 通过，前端 `vue-tsc` 通过，Electron 主进程 TypeScript 编译通过。
+
+开发约定、测试素材和隐私要求见 [CONTRIBUTING.md](CONTRIBUTING.md)。CI 配置在 `.github/workflows/ci.yml`。
+
+## 贡献
+
+欢迎提 issue 和 PR。安全相关问题请不要公开提 issue，按 [SECURITY.md](SECURITY.md) 私下报告。
+
+## 许可证
+
+本项目使用 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0-only）。
+
+分发安装包时还会包含第三方组件，其中 PyMuPDF 为 AGPL-3.0 或商业双授权，SumatraPDF 为 GPLv3，LibreOffice 为 MPL-2.0/LGPL。各自的许可证、源码获取方式和注意事项见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+“滴滴打印”是项目名称，与滴滴出行及其关联公司无关。
+
+## 文档
+
+- [需求规格](docs/requirements.md)（v0.7 评审稿，保留早期决策演进）
+- [开发交接](docs/handoff.md)（2026-11-24 至 2026-11-28 的历史交接材料）
+- [界面原型](docs/原型图-v1.png)

@@ -206,7 +206,7 @@ def _iter_config_paths(text: str):
 def _roots_from_xwechat_config() -> list[Path]:
     """读取微信 4.x 配置里的自定义存储根目录。
 
-    配置文件通常只有一行绝对路径，例如 ``E:\\him69``；微信的数据目录
+    配置文件通常只有一行绝对路径，例如 ``D:\\Weixin``；微信的数据目录
     是它下面的 ``xwechat_files``。也兼容直接写着数据目录本身的情况。
     """
     config_dir = _xwechat_config_dir()

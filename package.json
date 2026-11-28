@@ -1,9 +1,30 @@
 {
   "name": "didi-print",
   "productName": "滴滴打印",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "家庭打印助手：微信文件自动发现、预览、确认打印与注音排版",
+  "license": "AGPL-3.0-only",
+  "author": "xiincs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiincs/didi-print.git"
+  },
+  "homepage": "https://github.com/xiincs/didi-print",
+  "bugs": {
+    "url": "https://github.com/xiincs/didi-print/issues"
+  },
+  "keywords": [
+    "electron",
+    "vue",
+    "fastapi",
+    "wechat",
+    "printing",
+    "home-automation",
+    "agent",
+    "deepseek",
+    "windows"
+  ],
   "main": "electron/dist/main.js",
   "workspaces": [
     "frontend"

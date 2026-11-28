@@ -2,6 +2,8 @@
 
 FastAPI + PydanticAI 的本地服务；完整项目说明见仓库根目录的 `README.md`。
 
+本项目以 AGPL-3.0-only 发布；第三方组件与分发注意事项见仓库根目录的 `THIRD_PARTY_NOTICES.md`。
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1

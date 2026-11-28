@@ -1,6 +1,6 @@
 appId: com.didiprint.desktop
 productName: 滴滴打印
-copyright: Copyright © 2026
+copyright: Copyright © 2026 滴滴打印 contributors
 
 directories:
   output: release

@@ -10,3 +10,7 @@
 
 也可以不放在这里，而是在 `backend/config.yaml` 中填写绝对路径。
 不要把安装包、许可证文件或字体未授权的内容提交到仓库。
+
+分发包含这些二进制的安装包前，请阅读仓库根目录的
+`THIRD_PARTY_NOTICES.md`，并按 SumatraPDF（GPLv3）、LibreOffice（MPL/LGPL）
+和 PyMuPDF（AGPL/商业双授权）的许可证履行义务。
