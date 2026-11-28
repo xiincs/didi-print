@@ -694,7 +694,7 @@ const summary = computed(() => {
   position: absolute;
   left: 10px;
   right: 10px;
-  bottom: 10px;
+  top: 10px;
   z-index: 1;
   display: flex;
   justify-content: center;
