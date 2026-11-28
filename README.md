@@ -2,6 +2,7 @@
 
 家庭打印助手：微信里收到的作业自动出现在屏幕上，家人点一下或说一句话即可打印；也可以直接说「打印《静夜思》注音版」，让 AI 生成内容、排版、预览后再打印。
 
+![CI](https://github.com/xiincs/didi-print/actions/workflows/ci.yml/badge.svg)
 ![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
 
