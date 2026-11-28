@@ -15,7 +15,7 @@ from PIL import Image
 
 from app.config import Settings
 from app.imagepipe.adjust import pil_pages_to_pdf
-from app.imagepipe.edit import render_file_plan
+from app.imagepipe.edit import render_image_pages
 from app.imagepipe.edit_plan import (
     EditPlan,
     EffectivePlan,
@@ -121,23 +121,27 @@ class ImagePipeline:
             ai = effective.ai
 
             try:
-                rendered = render_file_plan(
+                rendered = render_image_pages(
                     item.path,
                     plan,
+                    effective.page_plans,
                     manual_corners=(
                         None if effective.original else effective.manual_corners
                     ),
                     max_long_edge=config.max_long_edge_px,
                     grayscale=use_gray,
+                    enhance=enhance is not False,
                 )
             except Exception:
                 logger.exception("图片处理失败，按原图处理: %s", item.path)
                 try:
-                    rendered = render_file_plan(
+                    rendered = render_image_pages(
                         item.path,
                         EditPlan.identity(),
+                        (),
                         max_long_edge=config.max_long_edge_px,
                         grayscale=use_gray,
+                        enhance=enhance is not False,
                     )
                     warnings.append(f"{item.path.name}：AI 整理失败，已按原图打印。")
                     effective = EffectivePlan(

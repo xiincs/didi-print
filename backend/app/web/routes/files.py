@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from app.docpipe.base import ConverterError
 from app.docpipe.pdf import PdfAnalysisError
 from app.imagepipe.adjust import ImageAdjustment, compose_preview_page
-from app.imagepipe.edit import render_file_plan
+from app.imagepipe.edit import render_image_pages
 from app.imagepipe.edit_plan import (
     ImageAIResult,
     ai_revision,
@@ -267,9 +267,10 @@ def _processed_image_response(
 
     pages = []
     try:
-        pages = render_file_plan(
+        pages = render_image_pages(
             _source_path(record),
             effective.plan,
+            effective.page_plans,
             manual_corners=(
                 None if effective.original else effective.manual_corners
             ),
@@ -328,6 +329,10 @@ def _to_original_corner(point: list[float], rotation: int) -> list[float]:
 def _agent_detected_corners(record: FileRecord) -> list[list[float]] | None:
     ai = ImageAIResult.from_meta(record.meta)
     if ai is None or ai.verdict != "printable":
+        return None
+    # 拆页后每一页有自己的裁剪四角，无法用一组全局四角表示；
+    # 手动四角会整体覆盖逐页计划，这里不显示自动四角，避免误导。
+    if ai.pages:
         return None
     adjustment = ImageAdjustment.from_meta(record.meta)
     if adjustment.rotation and adjustment.rotation != ai.plan.rotation:
@@ -447,6 +452,7 @@ def _build_image_report(
         else:
             summary = ai.summary or " · ".join(effective.actions)
     actions = effective.actions
+    page_crop = any(plan.crop.active for plan in effective.page_plans)
 
     return ImageReportOut(
         file_id=record.id,
@@ -461,7 +467,11 @@ def _build_image_report(
         rotation=effective.rotation,
         crop=bool(
             not effective.original
-            and (effective.plan.crop.active or effective.manual_corners)
+            and (
+                effective.plan.crop.active
+                or effective.manual_corners
+                or page_crop
+            )
         ),
         split=effective.plan.split.active,
         split_available=bool(verdict == "printable" or effective.plan.split.active),
@@ -477,6 +487,7 @@ def _build_image_report(
             "crop": bool(
                 (ai is not None and ai.plan.crop.active)
                 or adjustment.corners
+                or page_crop
             ),
             "split": verdict in {"printable", "unreadable", "uncertain"},
             "rotation": 0,

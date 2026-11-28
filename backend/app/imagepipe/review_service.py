@@ -11,14 +11,22 @@ import contextlib
 import itertools
 import logging
 import os
+import shutil
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from openai import AsyncOpenAI
 
 from app.config import Settings
-from app.imagepipe.edit_plan import PENDING_STATUSES, ImageAIResult
+from app.imagepipe.edit import render_layout_page_sources
+from app.imagepipe.edit_plan import (
+    PENDING_STATUSES,
+    EditPlan,
+    ImageAIResult,
+    PageAIResult,
+)
 from app.imagepipe.editor_agent import ImageEditAgent, ImageEditAgentError
 from app.storage.models import FileKind, FileRecord, FileStatus
 from app.storage.repository import FileRepository
@@ -122,7 +130,7 @@ class ImageReviewService:
         self._enqueue(file_id, force=force, mark=True, priority=0)
 
     async def rerun(self, file_id: str) -> bool:
-        """用户点“AI 重新优化”：清掉旧计划并重新入队。"""
+        """用户点“AI 重新优化”：保留旧计划作为上下文，重新入队。"""
         if not self.enabled or self._loop is None or self._queue is None:
             return False
         record = self.files.get(file_id)
@@ -131,12 +139,32 @@ class ImageReviewService:
         with self._lock:
             if file_id in self._pending:
                 return False
-        self.files.patch_meta(
-            file_id,
-            image_ai=ImageAIResult.new(
-                "queued", "已重新加入整理队列"
-            ).to_dict(),
-        )
+        previous = self.result_for(record)
+        if previous is None:
+            draft = ImageAIResult.new("queued", "已重新加入整理队列")
+        else:
+            # 不要把上一轮的 plan/pages 清掉：重跑时父 Agent 和每页子 Agent
+            # 都能看到旧计划，是否沿用由它们自己决定。
+            draft = replace(
+                previous,
+                status="queued",
+                activity="已重新加入整理队列",
+                error=None,
+                attention=False,
+                reviewed_at=ImageAIResult.new().reviewed_at,
+            )
+            # 旧页面只作为子 Agent 的初始计划上下文；排队阶段不显示旧的
+            # 失败/黄色提示，避免 UI 把“重新整理中”误显示成“需要检查”。
+            draft.pages = [
+                replace(
+                    page,
+                    status="ready",
+                    attention=False,
+                    error=None,
+                )
+                for page in previous.pages
+            ]
+        self.files.patch_meta(file_id, image_ai=draft.to_dict())
         self._notify(file_id)
         self._enqueue(file_id, force=True, mark=False, priority=0)
         return True
@@ -281,23 +309,21 @@ class ImageReviewService:
             self._save_result(file_id, result, notify=True)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception:
             logger.exception("图片 AI 异常 %s", record.display_name)
             previous = self.result_for(self.files.get(file_id) or record)
             result = previous or ImageAIResult.new("failed")
             result.status = "failed"
-            result.error = str(exc)[:300]
+            message = "图片整理出现内部错误，已保留当前处理结果。请重试或预览确认。"
+            result.error = message
             result.summary = "AI 整理失败，按原图打印"
+            if message not in result.warnings:
+                result.warnings = [*result.warnings, message][:10]
             self._save_result(file_id, result, notify=True)
 
     # ------------------------------------------------------------ 落库
 
     async def _review_once(self, path: Path, record: FileRecord) -> ImageAIResult:
-        agent = (
-            self._agent_factory()
-            if self._agent_factory is not None
-            else ImageEditAgent(self.settings, client=self._client)
-        )
         previous = self.result_for(record)
         initial_plan = None
         if (
@@ -306,10 +332,11 @@ class ImageReviewService:
             and previous.plan is not None
             and not previous.plan.is_identity
         ):
-            # 重跑时保留上一轮已经确认的裁剪/拆页，避免好裁剪丢掉，
-            # 也让 Agent 只需要补增强/收尾。
+            # 重跑时保留上一轮已经确认的版面，避免从中缝/方向重来。
             initial_plan = previous.plan
-        return await agent.review(
+
+        parent_agent = self._new_agent()
+        parent = await parent_agent.review(
             path,
             record.display_name,
             on_draft=lambda draft: self._save_result(
@@ -317,7 +344,270 @@ class ImageReviewService:
             ),
             on_activity=self._activity_reporter(record.id),
             initial_plan=initial_plan,
+            mode="layout",
         )
+        if parent.verdict != "printable" or parent.status != "ready":
+            return parent
+        return await self._review_pages(path, record, parent, previous)
+
+    def _new_agent(self) -> ImageEditAgent:
+        return (
+            self._agent_factory()
+            if self._agent_factory is not None
+            else ImageEditAgent(self.settings, client=self._client)
+        )
+
+    def _write_layout_pages(
+        self, path: Path, file_id: str, plan: EditPlan
+    ) -> list[Path]:
+        """切出每页 source（带安全边距，不含任何预裁）。"""
+        directory = self.settings.cache_path / "image_pages" / file_id
+        if directory.exists():
+            shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True, exist_ok=True)
+        pages = render_layout_page_sources(path, plan)
+        paths: list[Path] = []
+        try:
+            for index, page in enumerate(pages, start=1):
+                destination = directory / f"p{index}.jpg"
+                page.save(destination, "JPEG", quality=95)
+                paths.append(destination)
+        finally:
+            for page in pages:
+                page.close()
+        return paths
+
+    async def _review_pages(
+        self,
+        path: Path,
+        record: FileRecord,
+        parent: ImageAIResult,
+        previous: ImageAIResult | None,
+    ) -> ImageAIResult:
+        """切页后为每一页开独立上下文；一页的操作不会影响其他页。"""
+        try:
+            page_paths = await asyncio.to_thread(
+                self._write_layout_pages, path, record.id, parent.plan
+            )
+        except Exception:
+            logger.exception("图片切页预览失败，按当前版面打印: %s", record.display_name)
+            parent.warnings.append("切页后的每页预览生成失败，已按当前版面保留。")
+            return parent
+
+        total = len(page_paths)
+        if total == 0:
+            parent.warnings.append("没有切出可整理的页面，已按当前版面保留。")
+            return parent
+
+        # 只有版面完全没变时，上一轮的页内计划才还能直接用；否则页面
+        # 内容的坐标已经变了，旧计划只能算过期上下文，不能交给子 Agent。
+        same_layout = previous is not None and previous.plan == parent.plan
+
+        pages: list[PageAIResult] = []
+        self._save_result(
+            record.id,
+            self._aggregate(parent, pages, activity="正在准备每一页"),
+            notify=True,
+        )
+
+        for index, page_path in enumerate(page_paths, start=1):
+            pages.append(
+                PageAIResult(
+                    index=index,
+                    plan=EditPlan(),
+                    status="optimizing",
+                )
+            )
+            self._save_result(
+                record.id,
+                self._aggregate(
+                    parent,
+                    pages,
+                    activity=f"正在整理第 {index}/{total} 页",
+                ),
+                notify=True,
+            )
+
+            previous_page_plan = None
+            if same_layout and previous is not None:
+                for page in previous.pages:
+                    if page.index == index and not page.plan.is_identity:
+                        previous_page_plan = page.plan
+                        break
+
+            def on_draft(
+                draft: ImageAIResult,
+                *,
+                page_index: int = index,
+            ) -> None:
+                pages[page_index - 1] = PageAIResult.from_agent_result(
+                    draft, index=page_index
+                )
+                self._save_result(
+                    record.id,
+                    self._aggregate(
+                        parent,
+                        pages,
+                        activity=(
+                            f"正在整理第 {page_index}/{total} 页："
+                            f"{draft.activity or '看整理效果'}"
+                        ),
+                    ),
+                    notify=True,
+                )
+
+            def on_activity(
+                _status: str,
+                activity: str,
+                *,
+                page_index: int = index,
+            ) -> None:
+                self._save_result(
+                    record.id,
+                    self._aggregate(
+                        parent,
+                        pages,
+                        activity=(
+                            f"正在整理第 {page_index}/{total} 页：{activity}"
+                        ),
+                    ),
+                    notify=True,
+                )
+
+            try:
+                page_agent = self._new_agent()
+                result = await page_agent.review(
+                    page_path,
+                    f"{record.display_name} · 第{index}/{total}页",
+                    on_draft=on_draft,
+                    on_activity=on_activity,
+                    initial_plan=previous_page_plan,
+                    source_padding=parent.plan.page_overscan,
+                    mode="page",
+                    page_index=index,
+                    page_count=total,
+                )
+                pages[index - 1] = PageAIResult.from_agent_result(
+                    result, index=index
+                )
+            except ImageEditAgentError as exc:
+                logger.warning(
+                    "图片第 %d/%d 页整理失败: %s / %s",
+                    index,
+                    total,
+                    record.display_name,
+                    exc,
+                )
+                pages[index - 1] = PageAIResult(
+                    index=index,
+                    plan=EditPlan(),
+                    status="failed",
+                    summary="这一页整理未完成",
+                    warnings=[str(exc)],
+                    error=str(exc)[:300],
+                )
+            except Exception:
+                logger.exception(
+                    "图片第 %d/%d 页整理异常: %s",
+                    index,
+                    total,
+                    record.display_name,
+                )
+                # 内部错误的具体异常只进日志；给家人的提示保持可读。
+                message = "这一页整理出现内部错误，已保留切页原样。请重试。"
+                pages[index - 1] = PageAIResult(
+                    index=index,
+                    plan=EditPlan(),
+                    status="failed",
+                    summary="这一页整理未完成",
+                    warnings=[message],
+                    error=message,
+                )
+
+            self._save_result(
+                record.id,
+                self._aggregate(
+                    parent,
+                    pages,
+                    activity=f"第 {index}/{total} 页完成",
+                ),
+                notify=True,
+            )
+
+        return self._aggregate(parent, pages, final=True)
+
+    def _aggregate(
+        self,
+        parent: ImageAIResult,
+        pages: list[PageAIResult],
+        *,
+        activity: str = "",
+        final: bool = False,
+    ) -> ImageAIResult:
+        result = replace(parent)
+        result.pages = list(pages)
+        result.summary = self._combined_summary(parent, pages)
+        result.warnings = self._combined_warnings(parent, pages)
+        result.steps = parent.steps + sum(page.steps for page in pages)
+        result.elapsed_ms = parent.elapsed_ms + sum(
+            page.elapsed_ms for page in pages
+        )
+        result.attention = bool(
+            parent.attention
+            or any(page.attention for page in pages)
+            or any(page.status == "failed" for page in pages)
+        )
+        result.reviewed_at = ImageAIResult.new().reviewed_at
+        if final:
+            failed = any(page.status != "ready" for page in pages)
+            missing = len(pages) < int(parent.plan.page_count)
+            result.status = "failed" if failed or missing else "ready"
+            result.activity = ""
+            errors = [
+                page.error
+                for page in pages
+                if page.status == "failed" and page.error
+            ]
+            if result.status == "failed":
+                result.error = (
+                    errors[0]
+                    if errors
+                    else "有页面没有完成整理，已保留当前效果。"
+                )
+                result.summary = "部分页面整理未完成；" + result.summary
+            else:
+                result.error = None
+        else:
+            result.status = "optimizing"
+            result.activity = activity[:80]
+            result.error = None
+        return result
+
+    @staticmethod
+    def _combined_summary(
+        parent: ImageAIResult, pages: list[PageAIResult]
+    ) -> str:
+        parts: list[str] = [parent.summary] if parent.summary else []
+        for page in sorted(pages, key=lambda item: item.index):
+            if page.summary:
+                parts.append(f"第{page.index}页：{page.summary}")
+        return "；".join(parts)
+
+    @staticmethod
+    def _combined_warnings(
+        parent: ImageAIResult, pages: list[PageAIResult]
+    ) -> list[str]:
+        warnings = list(parent.warnings)
+        for page in sorted(pages, key=lambda item: item.index):
+            for warning in page.warnings:
+                item = f"第{page.index}页：{warning}"
+                if item not in warnings:
+                    warnings.append(item)
+            if page.status == "failed" and page.error:
+                item = f"第{page.index}页整理未完成：{page.error}"
+                if item not in warnings:
+                    warnings.append(item)
+        return warnings[:10]
 
     def _activity_reporter(self, file_id: str) -> Callable[[str, str], None]:
         """把 Agent 的进度写进 image_ai 并通知前端；终态后不再接受进度。"""

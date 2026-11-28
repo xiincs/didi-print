@@ -553,11 +553,17 @@ def _detect_page_quad(gray: Any) -> PageQuad | None:
     return best
 
 
-def _fallback_page_quad(gray: Any) -> PageQuad | None:
+def _fallback_page_quad(
+    gray: Any, *, allow_border: bool = False
+) -> PageQuad | None:
     """低置信度纸面候选：取最大亮区轮廓的四边形。
 
     正常检测严格打分，键盘遮挡/白桌面时经常返回 None；这里给 Agent 一个
     粗锚点（confidence≈0.2），避免它完全靠 zoom 目测纸边。
+
+    ``allow_border`` 用于“已经切好的单页”：整页图里纸面本来就会贴到
+    画面边缘（甚至切页线就是画面边缘），所以不能再按“贴边=背景”拒绝；
+    仍然拒绝几乎占满整个画面的候选（area>0.995），避免把整幅图当成纸。
     """
     if cv2 is None or np is None:  # pragma: no cover
         return None
@@ -588,7 +594,8 @@ def _fallback_page_quad(gray: Any) -> PageQuad | None:
     area_ratio = float(cv2.contourArea(contour)) / float(
         small_height * small_width
     )
-    if not 0.25 <= area_ratio <= 0.9:
+    max_area = 0.995 if allow_border else 0.9
+    if not 0.25 <= area_ratio <= max_area:
         return None
     perimeter = cv2.arcLength(contour, True)
     for epsilon in (0.02, 0.03, 0.05, 0.08):
@@ -597,20 +604,21 @@ def _fallback_page_quad(gray: Any) -> PageQuad | None:
             continue
         ordered = _order_quad(approx.reshape(4, 2))
         # 贴满画面的亮区通常是桌面/背景，不是纸张；宁可返回 None，
-        # 也不要给 Agent 一个整图候选。
-        on_border = sum(
-            1
-            for x, y in ordered
-            if min(
-                x / max(1.0, small_width),
-                y / max(1.0, small_height),
-                1.0 - x / max(1.0, small_width),
-                1.0 - y / max(1.0, small_height),
+        # 也不要给 Agent 一个整图候选。单页模式例外：纸面本来就贴边。
+        if not allow_border:
+            on_border = sum(
+                1
+                for x, y in ordered
+                if min(
+                    x / max(1.0, small_width),
+                    y / max(1.0, small_height),
+                    1.0 - x / max(1.0, small_width),
+                    1.0 - y / max(1.0, small_height),
+                )
+                <= 0.01
             )
-            <= 0.01
-        )
-        if on_border >= 2:
-            continue
+            if on_border >= 2:
+                continue
         points = [
             [
                 float(ordered[index][0] / small_width),
@@ -618,13 +626,94 @@ def _fallback_page_quad(gray: Any) -> PageQuad | None:
             ]
             for index in range(4)
         ]
+        tl, tr, _br, _bl = points
+        top_angle = math.degrees(
+            math.atan2(tr[1] - tl[1], tr[0] - tl[0])
+        ) if tr[0] != tl[0] else 0.0
         return PageQuad(
             points=points,
             confidence=0.2,
-            angle=0.0,
+            angle=round(float(top_angle), 3),
             area_ratio=area_ratio,
             perspective=0.0,
         )
+    return None
+
+
+def _color_paper_quad(array: Any) -> PageQuad | None:
+    """按“低饱和 + 高亮度”找白纸轮廓，作为纸张候选。
+
+    键盘/桌面/木纹通常比白纸更暗或更饱和；这个方法不判断内容，只给 Agent
+    一个可确认的外框候选。彩色纸、强反光或黑白照片可能返回 None。
+    """
+    if cv2 is None or np is None:  # pragma: no cover
+        return None
+    height, width = array.shape[:2]
+    scale = min(1.0, 900.0 / max(height, width))
+    if scale < 1.0:
+        work = cv2.resize(
+            array,
+            (max(1, int(width * scale)), max(1, int(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        work = array
+    hsv = cv2.cvtColor(work, cv2.COLOR_RGB2HSV)
+    small_height, small_width = hsv.shape[:2]
+    for saturation_max, value_min in (
+        (45, 150),
+        (50, 150),
+        (40, 140),
+        (55, 140),
+        (60, 130),
+    ):
+        mask = (
+            (hsv[:, :, 1] < saturation_max)
+            & (hsv[:, :, 2] > value_min)
+        ).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(
+            mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8), iterations=2
+        )
+        mask = cv2.morphologyEx(
+            mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8), iterations=1
+        )
+        contours, _ = cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        if not contours:
+            continue
+        contour = max(contours, key=cv2.contourArea)
+        area_ratio = float(cv2.contourArea(contour)) / float(
+            small_height * small_width
+        )
+        if not 0.2 <= area_ratio <= 0.995:
+            continue
+        perimeter = cv2.arcLength(contour, True)
+        for epsilon in (0.02, 0.03, 0.05, 0.08):
+            approx = cv2.approxPolyDP(contour, epsilon * perimeter, True)
+            if len(approx) != 4 or not cv2.isContourConvex(approx):
+                continue
+            ordered = _order_quad(approx.reshape(4, 2))
+            points = [
+                [
+                    float(ordered[index][0] / small_width),
+                    float(ordered[index][1] / small_height),
+                ]
+                for index in range(4)
+            ]
+            tl, tr, _br, _bl = points
+            top_angle = (
+                math.degrees(math.atan2(tr[1] - tl[1], tr[0] - tl[0]))
+                if tr[0] != tl[0]
+                else 0.0
+            )
+            return PageQuad(
+                points=points,
+                confidence=0.25,
+                angle=round(float(top_angle), 3),
+                area_ratio=area_ratio,
+                perspective=0.0,
+            )
     return None
 
 
@@ -763,11 +852,14 @@ def _document_type(
     return "photo"
 
 
-def detect_page_hint(path: Path, rotation: int = 0) -> dict[str, Any] | None:
+def detect_page_hint(
+    path: Path, rotation: int = 0, *, page_mode: bool = False
+) -> dict[str, Any] | None:
     """给 Agent 的纸张四角候选（只作提示，不自动应用）。
 
     坐标相对“已按 ``rotation`` 旋转后的当前画面”，归一化 0~1。
     Agent 必须自己看图确认，必要时用 ``verify_crop`` 检查原图角部。
+    ``page_mode=True`` 时，允许纸面贴住画面边缘（已经切好的单页）。
     """
     if cv2 is None or np is None:  # pragma: no cover
         return None
@@ -792,7 +884,11 @@ def detect_page_hint(path: Path, rotation: int = 0) -> dict[str, Any] | None:
         quad = _detect_page_quad(gray)
         fallback = False
         if quad is None:
-            quad = _fallback_page_quad(gray)
+            # 白纸 vs 键盘/桌面的颜色候选通常比纯灰度轮廓可靠。
+            quad = _color_paper_quad(array)
+            fallback = quad is not None
+        if quad is None:
+            quad = _fallback_page_quad(gray, allow_border=page_mode)
             fallback = quad is not None
         two_page = _detect_two_page(gray, quad)
         return {

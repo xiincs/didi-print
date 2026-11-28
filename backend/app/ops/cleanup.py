@@ -34,6 +34,10 @@ class CleanupService:
                 shutil.rmtree(workspace, ignore_errors=True)
             preview = self.settings.preview_path / f"{record.id}.png"
             preview.unlink(missing_ok=True)
+            shutil.rmtree(
+                self.settings.cache_path / "image_pages" / record.id,
+                ignore_errors=True,
+            )
             self.files.set_status(record.id, FileStatus.DELETED)
             removed += 1
         if removed:

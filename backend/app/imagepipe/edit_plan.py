@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from app.imagepipe.adjust import ImageAdjustment, normalize_corners
 
-RENDER_VERSION = 9
+RENDER_VERSION = 10
 
 PLAN_VERSION = 1
 AI_VERSION = 1
@@ -462,6 +462,10 @@ class EditPlan:
     crop: CropPlan = field(default_factory=CropPlan)
     deskew: float = 0.0
     split: SplitPlan = field(default_factory=SplitPlan)
+    # 拆页时每页 source 四周额外保留的安全边距（比例）。
+    # 新版版面计划不再预裁内容，而是把页面区域外扩后再交给单页 Agent；
+    # 旧计划为 0，保持原来的紧切渲染路径。
+    page_overscan: float = 0.0
     enhance: EnhancePlan = field(default_factory=EnhancePlan)
     erasures: ErasePlan = field(default_factory=ErasePlan)
 
@@ -480,6 +484,7 @@ class EditPlan:
             and not self.crop.active
             and abs(self.deskew) < 0.01
             and not self.split.active
+            and self.page_overscan <= 0.0
             and not self.enhance.active
             and not self.erasures.active
         )
@@ -505,6 +510,7 @@ class EditPlan:
             "crop": self.crop.to_dict(),
             "deskew": round(self.deskew, 2),
             "split": self.split.to_dict(),
+            "page_overscan": round(self.page_overscan, 3),
             "enhance": self.enhance.to_dict(),
             "erasures": self.erasures.to_dict(),
         }
@@ -521,6 +527,9 @@ class EditPlan:
             crop=CropPlan.from_dict(data.get("crop")),
             deskew=_clamp(_number(data.get("deskew"), 0.0), -15.0, 15.0),
             split=SplitPlan.from_dict(data.get("split")),
+            page_overscan=_clamp(
+                _number(data.get("page_overscan"), 0.0), 0.0, 0.1
+            ),
             enhance=EnhancePlan.from_dict(data.get("enhance")),
             erasures=ErasePlan.from_dict(data.get("erasures")),
         )
@@ -537,6 +546,7 @@ class EditPlan:
             crop=CropPlan(),
             deskew=0.0,
             split=SplitPlan(),
+            page_overscan=0.0,
             erasures=ErasePlan(),
         )
 
@@ -592,6 +602,8 @@ class ImageAIResult:
     model: str = ""
     reviewed_at: str | None = None
     error: str | None = None
+    # 拆页后的逐页计划；为空表示沿用旧的单一全局计划。
+    pages: list[PageAIResult] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -606,7 +618,7 @@ class ImageAIResult:
             ),
             "plan": self.plan.to_dict(),
             "summary": self.summary[:300],
-            "warnings": [item[:200] for item in self.warnings[:6]],
+            "warnings": [item[:200] for item in self.warnings[:10]],
             "attention": bool(self.attention),
             "activity": self.activity[:80],
             "steps": int(self.steps),
@@ -614,6 +626,7 @@ class ImageAIResult:
             "model": self.model,
             "reviewed_at": self.reviewed_at,
             "error": self.error[:300] if self.error else None,
+            "pages": [page.to_dict() for page in self.pages],
         }
 
     @classmethod
@@ -629,6 +642,15 @@ class ImageAIResult:
         if verdict not in ALL_VERDICTS:
             verdict = None
         warnings = data.get("warnings")
+        pages_raw = data.get("pages")
+        pages: list[PageAIResult] = []
+        if isinstance(pages_raw, list):
+            for index, item in enumerate(pages_raw, start=1):
+                page = PageAIResult.from_dict(item)
+                if page is not None:
+                    if page.index <= 0:
+                        page.index = index
+                    pages.append(page)
         return cls(
             status=status,
             verdict=str(verdict) if verdict else None,
@@ -656,6 +678,7 @@ class ImageAIResult:
                 else None
             ),
             error=str(data.get("error")) if data.get("error") else None,
+            pages=pages,
         )
 
     @classmethod
@@ -692,11 +715,29 @@ class ImageAIResult:
             return True
         if self.status == "failed":
             return True
+        if any(page.status == "failed" for page in self.pages):
+            return True
+        if any(page.attention for page in self.pages):
+            return True
         return bool(self.attention)
 
     @property
     def printable(self) -> bool:
         return self.verdict == "printable"
+
+    @property
+    def page_plans(self) -> list[EditPlan]:
+        """拆页后的逐页计划，按页码排序；旧记录返回空列表。"""
+        return [
+            page.plan
+            for page in sorted(self.pages, key=lambda item: item.index)
+        ]
+
+    def page_plan(self, index: int) -> EditPlan | None:
+        for page in self.pages:
+            if page.index == index:
+                return page.plan
+        return None
 
     def actions(self) -> list[str]:
         if self.verdict == "clean":
@@ -705,9 +746,89 @@ class ImageAIResult:
             return ["非学习内容"]
         if self.verdict in {"unreadable", "uncertain"}:
             return ["按原图打印"]
+        actions = self.plan.actions()
+        page_actions: list[str] = []
+        for page in sorted(self.pages, key=lambda item: item.index):
+            items = page.plan.actions()
+            if items and not page.plan.is_identity:
+                page_actions.append(f"第{page.index}页：" + "、".join(items))
+        if page_actions:
+            return [*actions, *page_actions]
         if self.plan.is_identity:
             return ["按原图打印"]
-        return self.plan.actions() or ["按原图打印"]
+        return actions or ["按原图打印"]
+
+
+@dataclass
+class PageAIResult:
+    """拆页后单独处理的一页；子 Agent 只看到这一页，坐标也只相对这一页。"""
+
+    index: int = 1
+    plan: EditPlan = field(default_factory=EditPlan)
+    status: str = "ready"
+    summary: str = ""
+    warnings: list[str] = field(default_factory=list)
+    attention: bool = False
+    steps: int = 0
+    elapsed_ms: int = 0
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "index": int(self.index),
+            "plan": self.plan.to_dict(),
+            "status": self.status,
+            "summary": self.summary[:300],
+            "warnings": [item[:200] for item in self.warnings[:10]],
+            "attention": bool(self.attention),
+            "steps": int(self.steps),
+            "elapsed_ms": int(self.elapsed_ms),
+            "error": self.error[:300] if self.error else None,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> PageAIResult | None:
+        if not isinstance(data, dict):
+            return None
+        status = str(data.get("status", "ready"))
+        if status not in {"optimizing", "ready", "failed"}:
+            status = "failed"
+        warnings = data.get("warnings")
+        try:
+            index = int(data.get("index", 1) or 1)
+        except (TypeError, ValueError):
+            index = 1
+        return cls(
+            index=index,
+            plan=EditPlan.from_dict(data.get("plan")),
+            status=status,
+            summary=str(data.get("summary", "")),
+            warnings=(
+                [str(item) for item in warnings if isinstance(item, str)]
+                if isinstance(warnings, list)
+                else []
+            ),
+            attention=bool(data.get("attention", False)),
+            steps=int(data.get("steps", 0) or 0),
+            elapsed_ms=int(data.get("elapsed_ms", 0) or 0),
+            error=str(data.get("error")) if data.get("error") else None,
+        )
+
+    @classmethod
+    def from_agent_result(
+        cls, result: ImageAIResult, *, index: int
+    ) -> PageAIResult:
+        return cls(
+            index=index,
+            plan=result.plan,
+            status=result.status,
+            summary=result.summary,
+            warnings=list(result.warnings),
+            attention=bool(result.attention),
+            steps=result.steps,
+            elapsed_ms=result.elapsed_ms,
+            error=result.error,
+        )
 
 
 @dataclass(frozen=True)
@@ -720,6 +841,8 @@ class EffectivePlan:
     manual_corners: list[list[float]] | None = None
     original: bool = False
     ai: ImageAIResult | None = None
+    # 拆页后每个子 Agent 的独立计划；按 page-1 索引。
+    page_plans: tuple[EditPlan, ...] = ()
 
     @property
     def page_count(self) -> int:
@@ -738,6 +861,12 @@ class EffectivePlan:
             or self.adjustment.crop == "none"
             or self.adjustment.split in {"always", "never"}
         )
+
+    def page_plan(self, page: int) -> EditPlan | None:
+        index = int(page) - 1
+        if index < 0 or index >= len(self.page_plans):
+            return None
+        return self.page_plans[index]
 
     @property
     def actions(self) -> list[str]:
@@ -763,6 +892,13 @@ class EffectivePlan:
         }:
             return self.ai.actions()
         actions = self.plan.actions()
+        page_actions: list[str] = []
+        for index, page_plan in enumerate(self.page_plans, start=1):
+            items = page_plan.actions()
+            if items and not page_plan.is_identity:
+                page_actions.append(f"第{index}页：" + "、".join(items))
+        if page_actions:
+            return [*actions, *page_actions]
         return actions or ["按原图打印"]
 
 
@@ -826,6 +962,19 @@ def resolve_effective_plan(
         # 手动四角走原图坐标，渲染器会先裁再旋转；这里不再叠加 Agent 裁剪。
         # 页面几何已变，按页擦除坐标失效，清掉避免擦到文字。
         plan = replace(plan, crop=CropPlan(), erasures=ErasePlan())
+        # 但“手动四角”只覆盖几何，不应该把 AI 的增强也一起丢掉。否则
+        # 用户一旦手动调过四角，最终图会静默退回无增强的原图。
+        if ai is not None and ai.verdict == "printable":
+            page_enhance = next(
+                (
+                    page.plan.enhance
+                    for page in sorted(ai.pages, key=lambda item: item.index)
+                    if page.plan.enhance.active
+                ),
+                None,
+            )
+            if page_enhance is not None:
+                plan = replace(plan, enhance=page_enhance)
 
     if adjustment.rotation and adjustment.rotation != plan.rotation:
         # 手动旋转会改变裁剪/拆页的坐标，清掉让用户重新确认，避免错裁。
@@ -837,9 +986,26 @@ def resolve_effective_plan(
     elif adjustment.split == "always" and plan.split.page_count < 2:
         plan = replace(plan, split=SplitPlan.columns(2), erasures=ErasePlan())
 
+    # 拆页后的逐页计划只在“全自动”时生效。用户一旦手动改方向/裁剪/拆页，
+    # 页内坐标不再可靠，退回全局计划，避免手动操作和逐页计划互相打架。
+    page_plans: tuple[EditPlan, ...] = ()
+    if (
+        ai is not None
+        and ai.verdict == "printable"
+        and ai.pages
+        and manual_corners is None
+        and not adjustment.rotation
+        and adjustment.crop != "none"
+        and adjustment.split == "auto"
+    ):
+        page_plans = tuple(
+            page.plan for page in sorted(ai.pages, key=lambda item: item.index)
+        )
+
     return EffectivePlan(
         plan=plan,
         adjustment=adjustment,
         manual_corners=manual_corners,
         ai=ai,
+        page_plans=page_plans,
     )

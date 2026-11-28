@@ -10,6 +10,8 @@ from __future__ import annotations
 import base64
 import io
 import logging
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +19,14 @@ from PIL import Image, ImageDraw, ImageEnhance
 
 from app.imagepipe.adjust import _enhance_photo, _normalize_document, _warp_page
 from app.imagepipe.analysis import PageQuad, _frame_paper_ratio
-from app.imagepipe.edit_plan import CropPlan, EditPlan, corners_bbox
+from app.imagepipe.edit_plan import (
+    CropPlan,
+    EditPlan,
+    EnhancePlan,
+    ErasePlan,
+    SplitPlan,
+    corners_bbox,
+)
 from app.imagepipe.enhance import open_image, resize_long_edge
 
 try:  # OpenCV 是正式依赖；缺失时退化为 Pillow 处理。
@@ -28,6 +37,14 @@ except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+# 裁剪边稳定性：沿边采样后，强梯度偏移的一致率/离散度。
+# 证据不一致时 edge_offset 可能来自阴影/邻页/文字，不能作为移动目标。
+_EDGE_SUPPORT_TOLERANCE = 0.012
+_EDGE_MIN_SUPPORT = 0.6
+_EDGE_MAX_SPREAD = 0.015
+# 与 Agent 的验收阈值一致：小于这个量级的差别不值得再移动。
+_EDGE_OFFSET_TOLERANCE = 0.008
 
 
 def _rotate_clockwise(image: Image.Image, degrees: int) -> Image.Image:
@@ -80,40 +97,37 @@ def _split_positions(ratios: tuple[float, ...] | None, pages: int) -> list[float
     return [index / pages for index in range(1, pages)]
 
 
-def _split_pages(image: Image.Image, plan: Any) -> list[Image.Image]:
-    split = plan.split
+def _split_boxes(
+    width: int, height: int, split: SplitPlan
+) -> list[tuple[int, int, int, int]]:
+    """拆页后的原始像素框；单页时返回整图。"""
     if not split.active:
-        return [image]
-    width, height = image.size
-    pages: list[Image.Image] = []
+        return [(0, 0, width, height)]
+    boxes: list[tuple[int, int, int, int]] = []
     if split.mode == "columns":
         points = [0.0, *_split_positions(split.ratios, split.pages), 1.0]
         for left, right in zip(points, points[1:], strict=False):
-            pages.append(
-                image.crop(
-                    (
-                        int(round(left * width)),
-                        0,
-                        max(1, int(round(right * width))),
-                        height,
-                    )
+            boxes.append(
+                (
+                    int(round(left * width)),
+                    0,
+                    max(1, int(round(right * width))),
+                    height,
                 )
             )
-        return pages
+        return boxes
     if split.mode == "rows":
         points = [0.0, *_split_positions(split.ratios, split.pages), 1.0]
         for top, bottom in zip(points, points[1:], strict=False):
-            pages.append(
-                image.crop(
-                    (
-                        0,
-                        int(round(top * height)),
-                        width,
-                        max(1, int(round(bottom * height))),
-                    )
+            boxes.append(
+                (
+                    0,
+                    int(round(top * height)),
+                    width,
+                    max(1, int(round(bottom * height))),
                 )
             )
-        return pages
+        return boxes
     if split.mode == "grid":
         for row in range(split.grid_rows):
             for col in range(split.grid_cols):
@@ -121,11 +135,18 @@ def _split_pages(image: Image.Image, plan: Any) -> list[Image.Image]:
                 right = int(round((col + 1) / split.grid_cols * width))
                 top = int(round(row / split.grid_rows * height))
                 bottom = int(round((row + 1) / split.grid_rows * height))
-                pages.append(
-                    image.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
+                boxes.append(
+                    (left, top, max(left + 1, right), max(top + 1, bottom))
                 )
-        return pages
-    return [image]
+        return boxes
+    return [(0, 0, width, height)]
+
+
+def _split_pages(image: Image.Image, plan: Any) -> list[Image.Image]:
+    return [
+        image.crop(box)
+        for box in _split_boxes(image.width, image.height, plan.split)
+    ]
 
 
 def _deshadow(image: Image.Image) -> Image.Image:
@@ -292,6 +313,218 @@ def render_file_plan(
         source.close()
 
 
+def _layout_only_plan(plan: EditPlan) -> EditPlan:
+    """父计划只负责版面：方向、粗裁、拆页；细节交给每页自己的计划。"""
+    return replace(
+        plan,
+        deskew=0.0,
+        enhance=EnhancePlan(),
+        erasures=ErasePlan(),
+    )
+
+
+def render_layout_page_sources(
+    path: Path, plan: EditPlan
+) -> list[Image.Image]:
+    """生成每页 source。
+
+    有 page_overscan 时：先按 rotation 摆正、应用版面裁剪/摆正，再按 split
+    拆出页面区域，并把每页四周外扩 page_overscan，作为单页 Agent 的安全
+    边距。外扩靠照片或裁剪框边缘时会被裁到画面内，因此那里可能没有边距。
+    增强/擦除/细节裁剪由单页 Agent 在自己的 source 上完成。
+
+    page_overscan=0 的旧计划继续走原来的紧切路径，保证已有记录和旧 page
+    plan 的坐标不变。
+    """
+    overscan = max(0.0, min(0.1, float(plan.page_overscan)))
+    if overscan <= 0:
+        return render_file_plan(
+            path,
+            _layout_only_plan(plan),
+            max_long_edge=None,
+            grayscale=False,
+        )
+
+    source = open_image(path)
+    owned: list[Image.Image] = [source]
+    pages: list[Image.Image] = []
+    try:
+        image = _rotate_clockwise(source, plan.rotation)
+        if image is not source:
+            owned.append(image)
+        if plan.crop.mode == "rect" and plan.crop.box is not None:
+            cropped = _crop_rect(image, plan.crop.box)
+            owned.append(cropped)
+            image = cropped
+        elif plan.crop.mode == "quad" and plan.crop.corners is not None:
+            cropped = _crop_quad(image, plan.crop.corners)
+            owned.append(cropped)
+            image = cropped
+        if abs(plan.deskew) >= 0.05:
+            deskewed = _deskew(image, plan.deskew)
+            if deskewed is not image:
+                owned.append(deskewed)
+                image = deskewed
+        width, height = image.size
+        for page_box in _split_boxes(width, height, plan.split):
+            left, top, right, bottom = page_box
+            pad_x = int(round((right - left) * overscan))
+            pad_y = int(round((bottom - top) * overscan))
+            padded = (
+                max(0, left - pad_x),
+                max(0, top - pad_y),
+                min(width, right + pad_x),
+                min(height, bottom + pad_y),
+            )
+            pages.append(image.crop(padded))
+        return pages
+    except Exception:
+        for page in pages:
+            page.close()
+        raise
+    finally:
+        for item in reversed(owned):
+            item.close()
+
+
+def render_layout_pages(path: Path, plan: EditPlan) -> list[Image.Image]:
+    """渲染父级版面计划的原始页（不摆正、不增强、不擦除）。"""
+    return render_layout_page_sources(path, plan)
+
+
+def render_image_pages(
+    path: Path,
+    plan: EditPlan,
+    page_plans: Sequence[EditPlan] = (),
+    *,
+    manual_corners: list[list[float]] | None = None,
+    max_long_edge: int | None = None,
+    grayscale: bool = False,
+    enhance: bool = True,
+) -> list[Image.Image]:
+    """渲染一张图片的最终页。
+
+    - 没有逐页计划（旧记录/手动调整）时，完全走原来的全局计划；
+    - 有逐页计划时，先按父计划切出原始页，再逐页应用该页自己的计划。
+      单页的裁剪/摆正/增强只作用于这一页，不会反过来影响其他页。
+    """
+    if manual_corners is not None or not page_plans:
+        effective = plan if enhance else replace(plan, enhance=EnhancePlan())
+        return render_file_plan(
+            path,
+            effective,
+            manual_corners=manual_corners,
+            max_long_edge=max_long_edge,
+            grayscale=grayscale,
+        )
+
+    base_pages = render_layout_page_sources(path, plan)
+    base_closed = [False] * len(base_pages)
+    results: list[Image.Image] = []
+    try:
+        for index, base in enumerate(base_pages):
+            child = page_plans[index] if index < len(page_plans) else EditPlan()
+            child = replace(child, split=SplitPlan())
+            if not enhance:
+                child = replace(child, enhance=EnhancePlan())
+            page = base
+            if not child.is_identity:
+                rendered = render_plan(
+                    base,
+                    child,
+                    max_long_edge=None,
+                    grayscale=False,
+                )
+                page = rendered[0] if rendered else base
+                for extra in rendered[1:]:
+                    extra.close()
+                if page is not base:
+                    base.close()
+                    base_closed[index] = True
+            if max_long_edge is not None:
+                resized = resize_long_edge(page, max_long_edge)
+                if resized is not page:
+                    page.close()
+                    page = resized
+            if grayscale:
+                converted = page.convert("L")
+                page.close()
+                page = converted
+            results.append(page)
+            base_closed[index] = True
+        return results
+    except Exception:
+        for page in results:
+            page.close()
+        raise
+    finally:
+        for index, base in enumerate(base_pages):
+            if not base_closed[index]:
+                base.close()
+
+
+def measure_skew_deg(image: Image.Image) -> float | None:
+    """估计“让文字行水平”的 set_deskew 角度（正=顺时针）。
+
+    只给 Agent 一个可读的数字，不自动应用。做法是取画面里较长的近水平
+    直线（文字行/横线），按长度加权取中位角度；找不到足够直线时返回 None。
+    """
+    if np is None or cv2 is None:  # pragma: no cover
+        return None
+    width, height = image.size
+    if min(width, height) < 240:
+        return None
+    margin = int(min(width, height) * 0.03)
+    gray = np.asarray(
+        image.convert("L").crop(
+            (margin, margin, width - margin, height - margin)
+        )
+    )
+    scale = min(1.0, 900.0 / max(gray.shape[:2]))
+    if scale < 1.0:
+        gray = cv2.resize(
+            gray,
+            (max(1, int(gray.shape[1] * scale)), max(1, int(gray.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 50, 150)
+    lines = cv2.HoughLinesP(
+        edges,
+        1,
+        np.pi / 1800,
+        threshold=40,
+        minLineLength=max(30, int(gray.shape[1] * 0.10)),
+        maxLineGap=max(4, int(gray.shape[1] * 0.01)),
+    )
+    if lines is None:
+        return None
+    weighted: list[tuple[float, float]] = []
+    for x1, y1, x2, y2 in lines[:, 0]:
+        length = float(np.hypot(x2 - x1, y2 - y1))
+        angle = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        if abs(angle) <= 8.0:
+            weighted.append((angle, length))
+    if not weighted:
+        return None
+    weighted.sort()
+    total = sum(length for _, length in weighted)
+    if total < gray.shape[1] * 0.2:
+        return None
+    running = 0.0
+    median = weighted[-1][0]
+    for angle, length in weighted:
+        running += length
+        if running >= total / 2.0:
+            median = angle
+            break
+    # Hough 的角度正方向是“向右下倾斜”；set_deskew 正角度是顺时针，
+    # 因此抵消这个倾斜的建议值取反。
+    suggestion = round(-median, 1)
+    if abs(suggestion) < 0.25:
+        return 0.0
+    return suggestion
+
+
 def measure_image(image: Image.Image) -> dict[str, float]:
     """给 Agent 的本地指标；只作参考，不参与自动决策。"""
     gray = np.asarray(image.convert("L")) if np is not None else None
@@ -301,7 +534,7 @@ def measure_image(image: Image.Image) -> dict[str, float]:
         sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     else:  # pragma: no cover
         sharpness = float(np.abs(np.diff(gray.astype("float32"), axis=0)).mean())
-    return {
+    metrics = {
         "width": int(image.width),
         "height": int(image.height),
         "sharpness": round(sharpness, 1),
@@ -309,6 +542,10 @@ def measure_image(image: Image.Image) -> dict[str, float]:
         "contrast": round(float(gray.std()), 1),
         "dark_ratio": round(float((gray < 64).mean()), 4),
     }
+    skew = measure_skew_deg(image)
+    if skew is not None:
+        metrics["skew_deg"] = skew
+    return metrics
 
 
 def measure_pages(pages: list[Image.Image]) -> list[dict[str, float]]:
@@ -633,11 +870,12 @@ def crop_edge_stats(
     samples: int = 48,
     search_ratio: float = 0.05,
 ) -> list[dict[str, Any]]:
-    """当前裁剪每条边的数值诊断：局部边缘偏移、内外亮度、建议移动量。
+    """当前裁剪每条边的数值诊断：局部边缘偏移、内外亮度、一致率/稳定度。
 
     只沿当前裁剪边的法线做 1D 亮度剖面，找最近的强梯度（纸边/阴影/背景
-    交界），不做全局纸面检测、不自动改计划。用于回答“这条线是否在纸边/
-    阴影里、该向内还是向外移多少”。
+    交界），不做全局纸面检测、不自动改计划。stable=false 表示这条边的
+    强梯度不一致（可能是阴影/邻页/文字），此时 edge_offset 不应作为
+    移动目标。
 
     关键点：不能简单地“外面黑就向外移”。纸面上方是黑键盘时，向外移会把
     键盘带进来；只有当局部梯度显示纸边在更外侧时才建议向外。
@@ -741,7 +979,11 @@ def crop_edge_stats(
                 strength = float(gradient[peak])
                 if strength < 4.0:
                     continue
-                edge_offsets.append(offsets[peak] / float(min(width, height)))
+                # 归一化坐标的 x/y 轴尺度不同：把像素偏移换算成归一化
+                # 线偏移时，必须用这条边法线的像素长度，而不是 min(w,h)。
+                # 否则竖图的上/下边会按宽高比放大建议量，越裁越往里。
+                normal_scale = float(np.hypot(nx * width, ny * height))
+                edge_offsets.append(offsets[peak] / max(1.0, normal_scale))
                 edge_strengths.append(strength)
                 third = max(1, len(profile) // 3)
                 inside = float(np.mean(profile[:third]))
@@ -764,11 +1006,26 @@ def crop_edge_stats(
                             4,
                         ),
                         "samples": 0,
+                        "support": 0.0,
+                        "offset_spread": None,
+                        "stable": False,
                         "suggest": "这条边附近没有明显边缘；按 show_crop 图判断",
                     }
                 )
                 continue
-            edge_offset = float(np.median(edge_offsets))
+            offsets_array = np.asarray(edge_offsets, dtype=np.float32)
+            edge_offset = float(np.median(offsets_array))
+            # 一致率/离散度：同一条边上 48 个采样点如果指向不同的强梯度
+            # （阴影、邻页、印刷边框、文字），edge_offset 就是一个移动靶，
+            # 不能作为“继续微调”的依据。把这件事直接告诉模型。
+            deviation = np.abs(offsets_array - edge_offset)
+            offset_spread = float(np.percentile(deviation, 90))
+            support = float(np.mean(deviation <= _EDGE_SUPPORT_TOLERANCE))
+            stable = bool(
+                len(edge_offsets) >= 6
+                and support >= _EDGE_MIN_SUPPORT
+                and offset_spread <= _EDGE_MAX_SPREAD
+            )
             edge_strength = float(np.median(edge_strengths))
             inside_bright = float(np.median(inside_brights))
             outside_bright = float(np.median(outside_brights))
@@ -789,18 +1046,30 @@ def crop_edge_stats(
                 "ink_inside": round(ink_inside, 3),
                 "ink_outside": round(ink_outside, 3),
                 "samples": len(edge_offsets),
+                "support": round(support, 2),
+                "offset_spread": round(offset_spread, 4),
+                "stable": stable,
             }
-            if abs(edge_offset) < 0.008:
+            if not stable:
                 entry["suggest"] = (
-                    "局部强边缘与当前线基本重合；仍要看 show_crop 确认"
+                    "这条边的强梯度不一致"
+                    f"（一致率 {support:.0%}，离散 {offset_spread:.3f}）："
+                    "可能是阴影/邻页/印刷边框/文字，不要只按 edge_offset "
+                    "移动；以 show_crop 预览和是否切字为准"
+                )
+            elif abs(edge_offset) < 0.008:
+                entry["suggest"] = (
+                    "局部强边缘与当前线基本重合"
+                    f"（证据一致 {support:.0%}）；仍要看 show_crop 确认"
                     "它是纸边还是内容"
                 )
             else:
                 direction = "外" if edge_offset > 0 else "内"
                 entry["suggest"] = (
                     f"最近的强边缘在当前线{direction}侧约 "
-                    f"{abs(edge_offset):.3f}；它可能是纸边、阴影或书壳，"
-                    "结合 show_crop 预览决定是否移动，不要用 erase 描边"
+                    f"{abs(edge_offset):.3f}（证据一致 {support:.0%}）；"
+                    "它可能是纸边、阴影或书壳，结合 show_crop 预览决定是否移动，"
+                    "不要用 erase 描边"
                 )
             result.append(entry)
         return result
@@ -814,8 +1083,8 @@ def suggest_corners_from_stats(
 ) -> list[list[float]] | None:
     """按 edge_stats 的 edge_offset 平移四条边，给出可直接 set_crop 的候选四角。
 
-    只做候选，不自动应用。边界偏移可能对应纸边/阴影/书壳，模型仍需
-    verify_crop/show_crop 确认没有切字。
+    只做候选，不自动应用。stable=false 的边保持原位置，避免跟着
+    阴影/邻页的移动靶来回改；没有稳定边需要移动时返回 None。
     """
     points = _plan_crop_points(plan)
     if len(points) != 4 or not stats:
@@ -824,6 +1093,7 @@ def suggest_corners_from_stats(
     centroid_x = sum(point[0] for point in points) / 4.0
     centroid_y = sum(point[1] for point in points) / 4.0
     lines: dict[str, tuple[float, float, float]] = {}
+    moved = False
     for side, start, end in (
         ("top", 0, 1),
         ("right", 1, 2),
@@ -841,11 +1111,22 @@ def suggest_corners_from_stats(
         mid_x, mid_y = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
         if (mid_x - centroid_x) * a + (mid_y - centroid_y) * b < 0:
             a, b, c = -a, -b, -c
-        offset = float(by_side.get(side, {}).get("edge_offset") or 0.0)
-        offset = max(-0.08, min(0.08, offset))
-        if abs(offset) < 0.004:
+        entry = by_side.get(side, {})
+        offset = float(entry.get("edge_offset") or 0.0)
+        # 证据不一致的边不参与建议：否则那条边的“最近强边缘”会随着
+        # 裁剪线移动而换目标，形成永远追不上的移动靶。
+        if entry.get("stable", True) is False:
             offset = 0.0
+        offset = max(-0.08, min(0.08, offset))
+        # 小于验收阈值的差别不值得再动一次，避免 0.004~0.008 的微调抖动；
+        # 四角已经在可接受范围内。
+        if abs(offset) < _EDGE_OFFSET_TOLERANCE:
+            offset = 0.0
+        else:
+            moved = True
         lines[side] = (a, b, c - offset)
+    if not moved:
+        return None
     corners: list[tuple[float, float]] = []
     for first, second in (
         ("left", "top"),

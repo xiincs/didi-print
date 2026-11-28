@@ -157,6 +157,106 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.summary == "增强对比度"
 
 
+async def test_page_mode_accepts_source_padding(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """单页阶段必须接受 review_service 传入的 source_padding。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "page.jpg")
+    client = _FakeClient(
+        [_response(_Call("finish", {"summary": "这一页完成"}))]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path,
+        "page.jpg",
+        mode="page",
+        page_index=1,
+        page_count=2,
+        source_padding=0.03,
+    )
+    assert result.status == "ready"
+    assert result.verdict == "printable"
+    assert result.steps == 1
+
+
+async def test_layout_split_sets_page_overscan(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """拆页后每页 source 应有安全边距；计划里要留下准确的值。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "spread.jpg")
+    client = _FakeClient(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "练习册", "confidence": 0.9},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_split",
+                    {"mode": "columns", "pages": 2, "ratios": [0.5]},
+                )
+            ),
+            _response(_Call("finish", {"summary": "拆成两页"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "spread.jpg", mode="layout"
+    )
+    assert result.status == "ready"
+    assert result.plan.split.page_count == 2
+    assert abs(result.plan.page_overscan - 0.03) < 1e-9
+
+
+def test_source_padding_note_is_accurate() -> None:
+    from app.imagepipe.editor_agent import _source_padding_note
+
+    note = _source_padding_note(0.03)
+    assert "3%" in note
+    assert "可能没有边距" in note
+    assert "没有额外安全边距" in _source_padding_note(0.0)
+
+
+def test_show_crop_without_crop_does_not_claim_edges_fit(
+    settings, tmp_path
+) -> None:
+    """没有裁剪时不能说“各边基本贴合”；这会误导模型跳过裁剪。"""
+    from app.imagepipe.edit_plan import EditPlan
+
+    path = _image(tmp_path / "no-crop.jpg")
+    agent = ImageEditAgent(settings)
+    agent._path = path
+    agent._plan = EditPlan()
+    agent._classified = True
+    agent._verdict = "printable"
+
+    result = agent._tool_show_crop({})
+    payload = json.loads(result.text)
+    assert payload["edge_summary"] is None
+    assert "当前没有裁剪" in payload["note"]
+
+
+def test_edge_summary_marks_unstable_edges() -> None:
+    """unstable 的边不能被摘要成“向内/向外 0.xxx”的确定建议。"""
+    from app.imagepipe.editor_agent import ImageEditAgent
+
+    summary = ImageEditAgent._edge_summary(
+        [
+            {
+                "side": "right",
+                "edge_offset": 0.02,
+                "stable": False,
+                "support": 0.4,
+            }
+        ]
+    )
+    assert "证据不一致" in summary
+    assert "不要只按偏移移动" in summary
+    assert "向内" not in summary
+
+
 async def test_low_res_white_background_allowed_with_warning(
     settings, tmp_path, monkeypatch
 ) -> None:
@@ -704,3 +804,149 @@ async def test_finish_attention_flag_marks_result(
     )
     assert marked.attention is True
     assert marked.needs_attention is True
+
+
+class _CapturingCompletions(_FakeCompletions):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.tool_names: list[list[str]] = []
+        self.system_prompts: list[str] = []
+        self.message_snapshots: list[list[dict]] = []
+
+    async def create(self, **kwargs):
+        tools = kwargs.get("tools") or []
+        self.tool_names.append(
+            [tool["function"]["name"] for tool in tools]
+        )
+        messages = kwargs.get("messages") or []
+        self.message_snapshots.append(list(messages))
+        if messages and messages[0].get("role") == "system":
+            self.system_prompts.append(str(messages[0].get("content", "")))
+        return await super().create(**kwargs)
+
+
+def _capture_client(responses) -> tuple[_CapturingCompletions, SimpleNamespace]:
+    completions = _CapturingCompletions(responses)
+    return completions, SimpleNamespace(
+        chat=SimpleNamespace(completions=completions)
+    )
+
+
+async def test_page_mode_uses_isolated_page_tools(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """单页上下文只暴露本页工具，不再有 classify/set_split。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "page.jpg")
+    completions, client = _capture_client(
+        [
+            _response(
+                _Call(
+                    "set_crop",
+                    {"mode": "rect", "box": [0.1, 0.1, 0.9, 0.9]},
+                )
+            ),
+            _response(_Call("finish", {"summary": "这一页裁好了"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path,
+        "page.jpg · 第2/3页",
+        mode="page",
+        page_index=2,
+        page_count=3,
+    )
+    assert result.status == "ready"
+    assert result.verdict == "printable"
+    assert result.plan.crop.active
+    names = completions.tool_names[0]
+    assert "classify" not in names
+    assert "set_split" not in names
+    assert "set_crop" in names
+    assert "set_deskew" in names
+    assert "verify_crop" in names
+    assert "单页阶段" in completions.system_prompts[0]
+    assert "第 2/3 页" in completions.system_prompts[0]
+
+
+async def test_layout_mode_only_exposes_layout_tools(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """版面上下文只做方向/切页/粗裁，不暴露单页细节工具。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "spread.jpg")
+    completions, client = _capture_client(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "摊开的试卷"},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_split",
+                    {"mode": "columns", "pages": 2, "ratios": [0.5]},
+                )
+            ),
+            _response(_Call("finish", {"summary": "拆成两页"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "spread.jpg", mode="layout"
+    )
+    assert result.status == "ready"
+    assert result.plan.split.active
+    names = completions.tool_names[0]
+    assert "classify" in names
+    assert "set_split" in names
+    assert "set_crop" in names
+    assert "set_deskew" not in names
+    assert "set_enhance" not in names
+    assert "erase" not in names
+    assert "verify_crop" not in names
+    assert "版面阶段" in completions.system_prompts[0]
+
+
+async def test_layout_crop_after_split_is_allowed_with_reminder(
+    settings, tmp_path, monkeypatch
+) -> None:
+    """拆页后裁剪仍允许，但工具结果提醒它会移动中缝/影响所有页。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    path = _image(tmp_path / "spread.jpg")
+    completions, client = _capture_client(
+        [
+            _response(
+                _Call(
+                    "classify",
+                    {"verdict": "printable", "reason": "摊开的试卷"},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_split",
+                    {"mode": "columns", "pages": 2, "ratios": [0.5]},
+                )
+            ),
+            _response(
+                _Call(
+                    "set_crop",
+                    {"mode": "rect", "box": [0.1, 0.1, 0.9, 0.9]},
+                )
+            ),
+            _response(_Call("finish", {"summary": "保持切页"})),
+        ]
+    )
+    result = await ImageEditAgent(_settings(settings), client=client).review(
+        path, "spread.jpg", mode="layout"
+    )
+    assert result.status == "ready"
+    assert result.plan.split.active
+    assert result.plan.crop.active is True
+    tool_texts = [
+        str(message.get("content", ""))
+        for snapshot in completions.message_snapshots
+        for message in snapshot
+        if message.get("role") == "tool"
+    ]
+    assert any("同时移动中缝" in text for text in tool_texts)
