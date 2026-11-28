@@ -132,6 +132,45 @@ async def test_agent_finishes_with_fresh_clipboard(settings, monkeypatch) -> Non
     assert text == "一、口算\n1 + 1 = 2"
 
 
+async def test_agent_step_limit_does_not_accept_search_keyword(
+    settings, monkeypatch
+) -> None:
+    # 回归：搜索词会被粘贴进剪贴板；步数耗尽时不能把它当成“已复制”。
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setattr(agent_module, "_USER_ACTIVE_INITIAL_WAIT", 0)
+    monkeypatch.setattr(agent_module, "minimize_wechat_window", lambda: False)
+    settings.agent.enabled = True
+    settings.wechat.desktop_read.agent_max_steps = 4
+    skill = _FakeSkill("文件传输助手")
+    client = _FakeClient(
+        [_response(_FakeToolCall("list_windows")) for _ in range(4)]
+    )
+    values = iter([10] + [11] * 20)
+    monkeypatch.setattr(
+        agent_module, "_clipboard_sequence", lambda: next(values, 11)
+    )
+
+    agent = WechatComputerUseAgent(settings, skill, client=client)
+    with pytest.raises(WechatTextError, match="没有完成复制"):
+        await agent.run()
+
+
+async def test_agent_type_resets_clipboard_baseline(settings, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    settings.agent.enabled = True
+    agent = WechatComputerUseAgent(
+        settings, _FakeSkill(), client=_FakeClient([])
+    )
+    agent._screen = (1920, 1080)
+    await agent._refresh_windows()
+    monkeypatch.setattr(agent_module, "_clipboard_sequence", lambda: 9)
+
+    result = await agent._tool_type({"text": "文件传输助手"})
+
+    assert json.loads(result.text)["ok"] is True
+    assert agent._before_sequence == 9
+
+
 async def test_agent_nudges_when_clipboard_did_not_change(settings, monkeypatch) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     monkeypatch.setattr(agent_module, "_USER_ACTIVE_INITIAL_WAIT", 0)

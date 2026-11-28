@@ -163,9 +163,20 @@ _SYSTEM_PROMPT = """你是“滴滴打印”的电脑操作 Agent。你的唯一
    - tray_window 为空 → 该进程没有任何微信窗口（可能是退出后的残留进程），
      微信实际上没有可用界面；open_application 会尝试启动微信。
    如果它返回 ok=false，不要再次尝试启动，调用 finish(error=...) 说明原因。
-2. 确认当前会话是「文件传输助手」：看窗口/聊天标题。不是的话，左键点击左侧会话
-   列表里的「文件传输助手」；列表里没有就 key("ctrl+f") + type("文件传输助手")，
-   然后点击搜索结果。绝对不要按 Enter，避免把内容发进聊天框。
+2. 确认当前会话是「文件传输助手」：看窗口上方的聊天标题。不是的话：
+   - 左侧会话列表里已经能看到「文件传输助手」→ 直接左键点开。这是最省事的路径，
+     不要再搜索。
+   - 只有列表里没有时才 key("ctrl+f") + type("文件传输助手")，等搜索下拉出现后
+     只点真正的那一项。微信 4.x 的搜索下拉从上到下依次是「搜索网络结果」「功能」
+     「聊天记录」三段：
+     · 顶部「搜索网络结果」里的「文件传输助手」（放大镜图标）只是联网搜索建议，
+       点它会打开搜一搜网页，绝不会切换到聊天，绝对禁止点击；
+     · 必须点击「功能」分组里的「文件传输助手」（绿色方形图标，位于「聊天记录」
+       分组标题上方）；
+     · 「聊天记录」分组里是正文提到这几个字的其他聊天，也不是目标。
+   - 如果点完发现主界面变成搜一搜/网页（没有聊天记录和输入框），说明点错了：
+     key("escape") 返回后重新搜索，只点「功能」里的「文件传输助手」。
+   绝对不要按 Enter，避免把内容发进聊天框。
 3. scroll 到聊天底部，read_screen_text 找到最后一条文字，右键它。
 4. 菜单出现后 read_screen_text/zoom 确认；左键只允许点“复制”。
    绝不能点“打开/另存为/保存/播放/转文字/转发/收藏/多选/引用/删除”。
@@ -179,7 +190,8 @@ _SYSTEM_PROMPT = """你是“滴滴打印”的电脑操作 Agent。你的唯一
 - read_screen_text 返回 0 行时，先 activate_window 或 wait 一次再重试；不要连续 screenshot/zoom。
 - 右键后直接 read_screen_text 看菜单，看到“复制”立即点击；不需要 screenshot+zoom 反复确认。
 - scroll 最多一次到底；不要反复滚动。
-- 尽量在 10 步内完成。
+- 右键菜单出现后，下一步就点“复制”，不要停在那里空耗步骤。
+- 尽量在 18 步内完成。
 
 安全硬规则：
 - 只读。禁止发送、删除、转发、收藏、编辑消息；禁止点击聊天输入框。
@@ -557,7 +569,12 @@ class WechatComputerUseAgent:
                         break
                 self._compact_images(messages)
             text = await self._read_new_clipboard()
-            if text and text.strip():
+            if (
+                text
+                and text.strip()
+                and normalize_label(text) != _FILE_HELPER
+                and await self._header_has_helper()
+            ):
                 self._copied = True
                 self._trace_event(
                     "agent_success_after_max_steps",
@@ -1413,6 +1430,8 @@ class WechatComputerUseAgent:
             retries=2,
         )
         await asyncio.sleep(0.6)
+        # 粘贴搜索词改写了剪贴板；重置基线，之后只认真正“复制”出来的新文字。
+        self._before_sequence = _clipboard_sequence()
         return _ToolResult(_json({"ok": True, "tool": text_result[:300]}))
 
     async def _tool_read_clipboard(self, arguments: dict[str, Any]) -> _ToolResult:

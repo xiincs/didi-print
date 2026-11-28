@@ -61,7 +61,8 @@ class DesktopReadSection(_Section):
     # 主路径：让 LLM 自己看屏幕、调用桌面 skill（不是固定步骤）。
     use_llm_agent: bool = True
     agent_timeout_seconds: int = Field(default=150, ge=20, le=600)
-    agent_max_steps: int = Field(default=14, ge=4, le=40)
+    # 恢复窗口/搜索/滚动/右键菜单都要各占一步；14 步常在“点复制”前耗尽。
+    agent_max_steps: int = Field(default=22, ge=4, le=40)
     agent_max_output_tokens: int = Field(default=2048, ge=256, le=8192)
 
 

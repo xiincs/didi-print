@@ -46,7 +46,7 @@ wechat:
     capture_timeout_seconds: 240  # 整个读取流程上限（LLM Agent + 兜底）
     use_llm_agent: true           # 主路径：LLM 自己看屏幕、决定调用桌面 skill 工具
     agent_timeout_seconds: 150    # LLM 自主操作的时间预算
-    agent_max_steps: 14           # 最多多少次模型决策
+    agent_max_steps: 22           # 最多多少次模型决策（恢复窗口/搜索/右键各占一步）
     agent_max_output_tokens: 2048 # 单次模型输出上限（含推理 token）
 
 print:
