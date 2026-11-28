@@ -450,7 +450,6 @@ const summary = computed(() => {
           :src="pageSrc"
           :alt="`${props.file.name} 第 ${page} 页`"
           :style="imageStyle"
-          :class="{ 'image-busy': aiWorking }"
           draggable="false"
           @error="onImageError"
         />
@@ -459,10 +458,8 @@ const summary = computed(() => {
           class="ai-preview-overlay"
           aria-live="polite"
         >
-          <span class="ai-preview-shimmer" aria-hidden="true"></span>
           <div class="ai-preview-center">
             <strong>{{ aiWorkingText }}</strong>
-            <span class="ai-preview-hint">完成后的效果会自动更新到这里</span>
           </div>
         </div>
         <div v-if="canZoom" class="zoom-tools" @pointerdown.stop @dblclick.stop>
@@ -690,73 +687,38 @@ const summary = computed(() => {
   will-change: transform;
   -webkit-user-drag: none;
   user-select: none;
-  transition: filter 0.25s ease, opacity 0.25s ease;
-}
-
-.canvas img.image-busy {
-  filter: blur(2px) saturate(0.8);
-  opacity: 0.45;
+  transition: opacity 0.25s ease;
 }
 
 .ai-preview-overlay {
   position: absolute;
-  inset: 10px;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
   z-index: 1;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-radius: 6px;
-  background: linear-gradient(
-    135deg,
-    rgba(244, 249, 255, 0.5),
-    rgba(230, 240, 252, 0.35)
-  );
+  display: flex;
+  justify-content: center;
   pointer-events: none;
 }
 
-.ai-preview-shimmer {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 20%,
-    rgba(255, 255, 255, 0.8) 50%,
-    transparent 80%
-  );
-  transform: translateX(-120%);
-  animation: preview-shimmer 1.9s ease-in-out infinite;
-}
-
 .ai-preview-center {
-  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 16px 22px;
-  border-radius: 12px;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 7px 14px;
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 6px 24px rgba(36, 84, 140, 0.14);
+  box-shadow: 0 4px 16px rgba(36, 84, 140, 0.14);
   text-align: center;
 }
 
 .ai-preview-center strong {
   max-width: min(320px, 62vw);
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  line-height: 1.5;
+  line-height: 1.4;
   color: #2f6fd0;
-}
-
-.ai-preview-hint {
-  font-size: 11.5px;
-  color: #7c93ab;
-}
-
-@keyframes preview-shimmer {
-  to {
-    transform: translateX(120%);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
