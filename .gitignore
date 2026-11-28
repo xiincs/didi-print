@@ -32,7 +32,7 @@ vendor/*
 # ---------- 本地配置与运行数据 ----------
 backend/config.yaml
 backend/data/
-data/
+/data/
 logs/
 *.log
 .env

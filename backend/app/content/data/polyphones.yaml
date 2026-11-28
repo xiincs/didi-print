@@ -1,0 +1,52 @@
+# 常见古诗多音字校正表（小型校正数据，不是语料库）。
+# 规则按“整句 + 字符下标”命中；优先于 pypinyin 的单字读音。
+# index 从 0 开始，针对 phrase 内部的位置。
+
+phrases:
+  - phrase: "远上寒山石径斜"
+    readings:
+      - { index: 6, pinyin: "xiá" }
+    note: "《山行》；旧读 xiá，部分教材读 xié，预览会显示来源版本。"
+
+  - phrase: "一骑红尘妃子笑"
+    readings:
+      - { index: 1, pinyin: "jì" }
+    note: "《过华清宫》；古读 jì，现代口语常读 qí。"
+
+  - phrase: "风吹草低见牛羊"
+    readings:
+      - { index: 4, pinyin: "xiàn" }
+
+  - phrase: "乡音无改鬓毛衰"
+    readings:
+      - { index: 5, pinyin: "cuī" }
+
+  - phrase: "知有儿童挑促织"
+    readings:
+      - { index: 4, pinyin: "tiǎo" }
+
+  - phrase: "轻舟已过万重山"
+    readings:
+      - { index: 5, pinyin: "chóng" }
+
+  - phrase: "还来就菊花"
+    readings:
+      - { index: 0, pinyin: "huán" }
+
+  - phrase: "为有暗香来"
+    readings:
+      - { index: 0, pinyin: "wèi" }
+
+# 未命中句子规则时，出现在这里的多音字会在预览中显式标记“读音需确认”。
+uncertain_characters:
+  - "斜"
+  - "骑"
+  - "见"
+  - "衰"
+  - "挑"
+  - "重"
+  - "还"
+  - "为"
+
+# 可选：稳定的单字覆盖。默认留空，避免脱离上下文误读。
+characters: {}
