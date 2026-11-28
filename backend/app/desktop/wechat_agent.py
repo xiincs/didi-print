@@ -665,6 +665,9 @@ class WechatComputerUseAgent:
                     tool_choice="auto",
                     temperature=0,
                     max_tokens=self.read_settings.agent_max_output_tokens,
+                    # 微信自动操作主要靠看截图+工具调用；关闭思考省 token、
+                    # 降延迟，避免 reasoning 占满输出预算。
+                    reasoning_effort="none",
                 ),
                 timeout=min(60.0, remaining),
             )

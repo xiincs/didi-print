@@ -43,7 +43,7 @@ _RETRYABLE_ERROR_MARKERS = (
 
 
 class ImageReviewService:
-    """单并发后台队列；所有图片先由 Agent 判断。"""
+    """图片 AI 后台队列；每张图片内部串行，不同图片按配置并发。"""
 
     def __init__(
         self,
@@ -95,9 +95,7 @@ class ImageReviewService:
             logger.warning("图片 Agent 客户端初始化失败，将在每次任务中重试", exc_info=True)
         self._loop = asyncio.get_running_loop()
         self._queue = asyncio.PriorityQueue()
-        concurrency = max(
-            1, min(6, self.settings.image.ai_concurrency)
-        )
+        concurrency = max(1, self.settings.image.ai_concurrency)
         for index in range(concurrency):
             self._workers.append(
                 asyncio.create_task(

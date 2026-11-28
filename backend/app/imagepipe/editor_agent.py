@@ -1368,6 +1368,9 @@ class ImageEditAgent:
                     tool_choice="auto",
                     temperature=0,
                     max_tokens=self._output_budget,
+                    # 关闭 DeepSeek 思考模式：图片整理主要靠看图+工具调用，
+                    # 不需要长推理；避免 reasoning 占满输出预算和拖长循环。
+                    reasoning_effort="none",
                 ),
                 timeout=min(60.0, remaining),
             )

@@ -136,15 +136,16 @@ class ImageSection(_Section):
     ai_review: bool = True
     ai_timeout_seconds: float = Field(default=600, ge=10, le=900)
     ai_max_steps: int = Field(default=60, ge=2, le=100)
-    # DeepSeek 推理模型的 reasoning_content 也占用 max_tokens；2048 会在
-    # 规划四角/拆页时被思考耗尽，返回 finish_reason=length 且没有工具调用。
+    # 图片 Agent 已关闭 DeepSeek 思考模式；8192 留给工具调用和长计划，
+    # 避免 finish_reason=length。若以后重新开启思考，reasoning 也占 max_tokens。
     ai_max_output_tokens: int = Field(default=8192, ge=256, le=8192)
     ai_max_pages: int = Field(default=4, ge=1, le=4)
     ai_max_image_edge: int = Field(default=2048, ge=0, le=8192)
     # 模型未完成（输出被截断/连续空响应）时，后台队列是否立即重跑一次。
     ai_retry_incomplete: bool = True
-    # 同时整理几张图片；Agent 主要是网络等待，低配机建议 2~3。
-    ai_concurrency: int = Field(default=3, ge=1, le=6)
+    # 同时整理几张图片；Agent 主要是网络等待，可按 DeepSeek 账号额度提高。
+    # 每张图片内部仍按版面→单页串行，只有不同图片之间并行。
+    ai_concurrency: int = Field(default=12, ge=1, le=32)
     # 以下字段是旧版本地规则流程的配置，保留用于兼容已有 config.yaml；
     # 新流程不使用它们做决策。
     auto_optimize: bool = True

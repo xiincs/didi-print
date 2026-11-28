@@ -26,3 +26,24 @@ def test_env_overrides(monkeypatch) -> None:
     settings = load_settings(EXAMPLE_CONFIG)
     assert settings.app.port == 9090
     assert settings.data_path.as_posix().endswith("didi-data")
+
+
+def test_image_ai_concurrency_can_be_raised() -> None:
+    settings = Settings.model_validate({"image": {"ai_concurrency": 12}})
+    assert settings.image.ai_concurrency == 12
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"image": {"ai_concurrency": 33}})
+
+
+def test_example_config_uses_higher_image_concurrency() -> None:
+    settings = load_settings(EXAMPLE_CONFIG)
+    assert settings.image.ai_concurrency == 12
+
+
+def test_deepseek_agent_disables_thinking(monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    from app.agent.model import build_deepseek_model
+
+    settings = load_settings(EXAMPLE_CONFIG)
+    model = build_deepseek_model(settings.agent)
+    assert model.settings == {"thinking": False}

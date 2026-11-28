@@ -48,8 +48,10 @@ def _response(
 class _FakeCompletions:
     def __init__(self, responses):
         self.responses = list(responses)
+        self.last_kwargs: dict | None = None
 
-    async def create(self, **_kwargs):
+    async def create(self, **kwargs):
+        self.last_kwargs = kwargs
         if not self.responses:
             raise AssertionError("模型调用次数超出测试预期")
         return self.responses.pop(0)
@@ -155,6 +157,7 @@ async def test_printable_image_applies_enhance(settings, tmp_path, monkeypatch) 
     assert result.plan.enhance.contrast == 1.2
     assert result.plan.enhance.sharpness == 1.3
     assert result.summary == "增强对比度"
+    assert client.chat.completions.last_kwargs["reasoning_effort"] == "none"
 
 
 async def test_page_mode_accepts_source_padding(

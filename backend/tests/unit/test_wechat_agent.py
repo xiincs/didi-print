@@ -55,8 +55,10 @@ def _response(*calls: _FakeToolCall, content: str = ""):
 class _FakeCompletions:
     def __init__(self, responses):
         self.responses = list(responses)
+        self.last_kwargs: dict | None = None
 
-    async def create(self, **_kwargs):
+    async def create(self, **kwargs):
+        self.last_kwargs = kwargs
         if not self.responses:
             raise AssertionError("模型调用次数超出测试预期")
         return self.responses.pop(0)
@@ -130,6 +132,7 @@ async def test_agent_finishes_with_fresh_clipboard(settings, monkeypatch) -> Non
     text = await agent.run()
 
     assert text == "一、口算\n1 + 1 = 2"
+    assert client.chat.completions.last_kwargs["reasoning_effort"] == "none"
 
 
 async def test_agent_step_limit_does_not_accept_search_keyword(

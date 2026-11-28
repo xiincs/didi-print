@@ -26,4 +26,10 @@ def build_deepseek_model(config: AgentSection) -> Model:
         provider = DeepSeekProvider(api_key=api_key, base_url=config.base_url or None)
     except Exception as exc:
         raise LlmUnavailable(f"DeepSeek 客户端初始化失败：{exc}") from exc
-    return OpenAIChatModel(config.model, provider=provider)
+    # 关闭 DeepSeek 思考模式：聊天/定制内容/古诗整理都不需要长推理，
+    # 关闭后省 token、降延迟，也避免 reasoning 占满 max_tokens。
+    return OpenAIChatModel(
+        config.model,
+        provider=provider,
+        settings={"thinking": False},
+    )

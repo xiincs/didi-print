@@ -47,7 +47,7 @@ wechat:
     use_llm_agent: true           # 主路径：LLM 自己看屏幕、决定调用桌面 skill 工具
     agent_timeout_seconds: 150    # LLM 自主操作的时间预算
     agent_max_steps: 22           # 最多多少次模型决策（恢复窗口/搜索/右键各占一步）
-    agent_max_output_tokens: 2048 # 单次模型输出上限（含推理 token）
+    agent_max_output_tokens: 2048 # 单次模型输出上限（思考已关闭）
 
 print:
   backend: mock               # mock | windows
@@ -74,13 +74,13 @@ image:
   ai_review: true
   ai_timeout_seconds: 600      # 单张图片 Agent 的总预算
   ai_max_steps: 60             # 最多多少次模型决策（裁剪+拆页+验收通常 6~10 步）
-  # DeepSeek 推理模型的 reasoning_content 也占用 max_tokens；2048 会在规划
-  # 四角/拆页时被思考耗尽，返回 finish_reason=length 且没有工具调用。
+  # 图片 Agent 已关闭 DeepSeek 思考模式；8192 留给工具调用和长计划，
+  # 避免 finish_reason=length。
   ai_max_output_tokens: 8192
   ai_max_pages: 4              # 一张图最多拆成几页
   ai_max_image_edge: 2048      # 发送给模型的长边上限；0 = 原图；zoom/verify 仍看原图
   ai_retry_incomplete: true    # 模型未完成时后台自动重跑一次
-  ai_concurrency: 3            # 同时整理几张图片；Agent 主要是网络等待，低配机 2~3
+  ai_concurrency: 12           # 同时整理几张图片；Agent 主要是网络等待，低配机可降到 2~3
 
 agent:
   enabled: true
